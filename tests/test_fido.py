@@ -348,3 +348,55 @@ def test_worker_exception_surfaces_as_fido_error(store, enrolled):
     enrolled.raise_exc = OSError("unplugged")
     with pytest.raises(FidoError):
         approve(enrolled, binding(), store)
+
+
+# ------------------------------------------------------------ enroll ordering
+
+def test_enroll_writes_state_before_credential(store, key, monkeypatch):
+    order = []
+    orig_c, orig_s = Store.save_credential, Store.save_counter
+    monkeypatch.setattr(Store, "save_counter", lambda self, n: (order.append("state"), orig_s(self, n))[1])
+    monkeypatch.setattr(Store, "save_credential",
+                        lambda self, c, overwrite=False: (order.append("credential"), orig_c(self, c, overwrite))[1])
+    enroll(key, store)
+    assert order == ["state", "credential"]
+
+
+def test_failed_credential_write_leaves_nothing_on_fresh_enroll(store, key, monkeypatch):
+    def boom(self, cred, overwrite=False):
+        raise FidoError("disk full")
+
+    monkeypatch.setattr(Store, "save_credential", boom)
+    with pytest.raises(FidoError):
+        enroll(key, store)
+    assert not store.credential_path.exists() and not store.state_path.exists()
+    with pytest.raises(FidoError):
+        approve(key, binding(), store)  # not enrolled -> deny
+
+
+def test_failed_overwrite_keeps_old_credential_and_counter(store, monkeypatch):
+    old = SoftKey(counter=5)
+    enroll(old, store)
+    approve(old, binding(), store)  # counter now 6
+    cred_text = store.credential_path.read_text()
+
+    def boom(self, cred, overwrite=False):
+        raise FidoError("disk full")
+
+    monkeypatch.setattr(Store, "save_credential", boom)
+    with pytest.raises(FidoError):
+        enroll(SoftKey(counter=100), store, overwrite=True)
+    monkeypatch.undo()
+    assert store.credential_path.read_text() == cred_text
+    assert store.load_counter() == 6  # old state restored, not the new baseline 100
+    assert approve(old, binding(tool_use_id="after"), store).counter == 7  # old key still works
+
+
+def test_failed_state_write_leaves_no_credential(store, key, monkeypatch):
+    def boom(self, n):
+        raise FidoError("disk full")
+
+    monkeypatch.setattr(Store, "save_counter", boom)
+    with pytest.raises(FidoError):
+        enroll(key, store)
+    assert not store.credential_path.exists()

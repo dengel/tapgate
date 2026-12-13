@@ -174,6 +174,20 @@ class Store:
     def save_counter(self, counter: int) -> None:
         self._write(self.state_path, {"sign_count": counter})
 
+    def read_state_text(self) -> str | None:
+        try:
+            return self.state_path.read_text()
+        except OSError:
+            return None
+
+    def restore_state_text(self, text: str | None) -> None:
+        """Best-effort rollback of state.json after a failed enrollment."""
+        with contextlib.suppress(OSError):
+            if text is None:
+                self.state_path.unlink(missing_ok=True)
+            else:
+                self.state_path.write_text(text)
+
     def load_counter(self) -> int:
         n = self._read(self.state_path).get("sign_count")
         if type(n) is not int or not 0 <= n <= MAX_COUNTER:
@@ -282,8 +296,17 @@ def enroll(auth: Authenticator, store: Store, overwrite: bool = False) -> Creden
             raise FidoError("enrolled credential is not ES256")
         cred = Credential(bytes(cd.credential_id), cd.public_key)
         # Attestation is not verified: tapgate trusts whatever key the user taps.
-        store.save_credential(cred, overwrite=overwrite)
-        store.save_counter(_valid_counter(ad.counter))
+        counter = _valid_counter(ad.counter)
+        # State first, credential last: the credential file is what makes us
+        # "enrolled", so a failure in between never pairs a credential with a
+        # stale or missing counter. On failure, put the previous state back.
+        previous = store.read_state_text()
+        store.save_counter(counter)
+        try:
+            store.save_credential(cred, overwrite=overwrite)
+        except BaseException:
+            store.restore_state_text(previous)
+            raise
         return cred
 
 
