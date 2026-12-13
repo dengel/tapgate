@@ -9,11 +9,13 @@ A YubiKey/FIDO2-gated approval layer for Claude Code `PreToolUse` hooks.
 - same-user writes to `~/.claude/settings.json` (removing the hook), the hook script, the installed venv `~/.local/share/tapgate/venv` and the launcher beside it (`tapgate`, `fido2`), or the credential store;
 - push paths the Bash hook never sees: a script file, a git alias, or another tool.
 
-Real enforcement needs the v2 broker: a separate process, running as a different user, holds the secrets an action needs (e.g. the git push token) and releases them only after a valid signed approval. Out of scope: an attacker who holds your key.
+An attacker who holds your key is outside the v1 threat model.
 
-**Failure behavior:** the hook code turns every error, bad signature, or missing key into a deny. A hook timeout only blocks the call if you use the shipped settings (`timeout: 60`, `onFailure: "block"`); otherwise Claude Code lets the call proceed.
+**Tapgate Broker** (`tapgate-broker`) is under development as a separate project with its own repository planned. The design gives a dedicated OS account exclusive access to the push credential. The broker would perform the approved push itself and return the result while keeping the credential private. Tapgate v1 works independently and provides no such isolation.
 
-Status: early development.
+**Failure behavior** — The hook denies invalid signatures and missing keys. Keep `onFailure: "block"` in the [example settings](docs/settings.example.json) so Claude Code blocks a failed or timed-out hook. The example allows 70 seconds for the hook, which sets its own 55-second deadline.
+
+**Status** — Early development. See the [v1 stabilization checklist](TODO.md) for release criteria and a known issue with cancellation during audit logging.
 
 ## Audit log
 
