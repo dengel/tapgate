@@ -15,6 +15,10 @@ Real enforcement needs the v2 broker: a separate process, running as a different
 
 Status: early development.
 
+## Audit log
+
+Approvals are appended to `~/.config/tapgate/approvals.log` (directory 0700, file 0600). It holds the **full command text** you approved, so treat it as sensitive. Credentials embedded in URLs (`https://user:token@host/...`) are replaced with `***` before writing. Other secrets in a command (tokens in arguments or headers, environment values) are not redacted. Every entry also records `auth_data` and `signature` (hex), so a checker can re-verify it against the enrolled public key: the signature is over `auth_data || challenge`. If nothing was redacted (`"redacted": false`) the entry includes `canonical`, the exact signed bytes, and `sha256(canonical) == challenge` ties the signature to the action. If something was redacted (`"redacted": true`), `canonical` is omitted: the entry proves the key signed that challenge at that counter, but not which action it was. The log is for humans and later audits only: tapgate never reads it to decide anything.
+
 ## Known gaps
 
 The policy is text matching on the Bash command. That is **not sound against a same-user agent that is trying to get around it**: an obfuscated or indirect push can bypass it. Over-gating is accepted; under-gating is the bug, but it cannot be ruled out. Paths not covered:

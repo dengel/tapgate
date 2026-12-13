@@ -23,6 +23,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -68,9 +69,30 @@ class Approval:
     counter: int
     credential_id: str  # hex
     challenge: str  # hex
+    auth_data: str  # hex, exactly what the key signed (with the challenge appended)
+    signature: str  # hex
 
 
 # ---------------------------------------------------------------- storage
+
+# scheme://userinfo@host -> scheme://***@host. Userinfo is everything up to the last
+# '@' before the first '/', so passwords containing '@' are covered too.
+_URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://)[^/\s@]*(?:@[^/\s@]*)*@")
+
+
+def redact_urls(text: str) -> str:
+    return _URL_USERINFO.sub(r"\1***@", text)
+
+
+def _redact_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_urls(value)
+    if isinstance(value, list):
+        return [_redact_value(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact_value(v) for k, v in value.items()}
+    return value
+
 
 def default_root() -> Path:
     env = os.environ.get("TAPGATE_HOME")
@@ -195,17 +217,32 @@ class Store:
         return n
 
     def audit(self, binding: Binding, approval: Approval) -> None:
-        """Best-effort audit trail. Never used to approve anything."""
+        """Best-effort audit trail. Never used to approve anything.
+
+        Every line carries auth_data and signature, so a checker can re-verify it
+        against the enrolled public key: signature over auth_data || challenge.
+        If nothing had to be redacted, the exact signed bytes ("canonical") are
+        included too, so the action itself is verifiable (sha256(canonical) ==
+        challenge). If something was redacted, canonical is omitted: the entry
+        proves the key signed that challenge at that counter, not which action it was.
+        """
         with contextlib.suppress(Exception):
             self._ensure_dir()
-            line = json.dumps(
-                {
-                    "time": int(time.time()),
-                    "counter": approval.counter,
-                    "challenge": approval.challenge,
-                    "action": binding.canonical.decode("ascii"),
-                }
-            )
+            fields = binding.fields
+            shown = _redact_value(fields)
+            redacted = shown != fields
+            entry: dict[str, Any] = {
+                "time": int(time.time()),
+                "counter": approval.counter,
+                "challenge": approval.challenge,
+                "auth_data": approval.auth_data,
+                "signature": approval.signature,
+                "redacted": redacted,
+                "action": shown,
+            }
+            if not redacted:
+                entry["canonical"] = binding.canonical.decode("ascii")
+            line = json.dumps(entry)
             fd = os.open(self.log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a") as f:
                 f.write(line + "\n")
@@ -356,6 +393,8 @@ def approve(auth: Authenticator, binding: Binding, store: Store) -> Approval:
         if counter <= last:
             raise FidoError("signCount did not increase (replay or cloned key)")
         store.save_counter(counter)  # persist before anything is allowed
-        approval = Approval(counter, cred.credential_id.hex(), binding.challenge.hex())
+        approval = Approval(
+            counter, cred.credential_id.hex(), binding.challenge.hex(), signed[: -len(binding.challenge)].hex(), bytes(signature).hex()
+        )
     store.audit(binding, approval)
     return approval

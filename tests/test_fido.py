@@ -142,7 +142,7 @@ def test_audit_log_written_but_not_trusted(store, enrolled):
     b = binding()
     approve(enrolled, b, store)
     line = json.loads(store.log_path.read_text().splitlines()[0])
-    assert line["challenge"] == b.challenge.hex() and "git push" in line["action"]
+    assert line["challenge"] == b.challenge.hex() and "git push" in line["action"]["tool_input"]["command"]
     assert stat.S_IMODE(os.stat(store.log_path).st_mode) == 0o600
     # Nothing in approve() reads the log: wipe it, nothing changes
     store.log_path.write_text("garbage")
@@ -400,3 +400,79 @@ def test_failed_state_write_leaves_no_credential(store, key, monkeypatch):
     with pytest.raises(FidoError):
         enroll(key, store)
     assert not store.credential_path.exists()
+
+
+# ------------------------------------------------------------ audit redaction
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("git push https://user:tok3n@github.com/o/r.git", "git push https://***@github.com/o/r.git"),
+        ("git push https://ghp_abc123@github.com/o/r.git main", "git push https://***@github.com/o/r.git main"),
+        ("ssh://git@host.example/repo", "ssh://***@host.example/repo"),
+        ("https://u:p@ss@host/x", "https://***@host/x"),  # '@' inside the password
+        ("a https://u:p@h1/x and http://v:q@h2:8080/y", "a https://***@h1/x and http://***@h2:8080/y"),
+        ("git+https://tok@host/r", "git+https://***@host/r"),
+        ("https://host/path@notuserinfo", "https://host/path@notuserinfo"),
+        ("https://host.example/r.git", "https://host.example/r.git"),
+        ("git push origin main", "git push origin main"),
+        ("mail me@example.com", "mail me@example.com"),
+        ("", ""),
+    ],
+)
+def test_redact_urls(text, expected):
+    assert fido.redact_urls(text) == expected
+
+
+def test_audit_log_has_no_url_credentials(store, enrolled):
+    cmd = "git push https://alice:s3cr3t-token@github.com/o/r.git main"
+    b = bind({**EVENT, "tool_input": {"command": cmd, "env": ["https://bob:hunter2@x.example/y"]}})
+    approve(enrolled, b, store)
+    raw = store.log_path.read_text()
+    assert "s3cr3t-token" not in raw and "alice" not in raw and "hunter2" not in raw and "bob" not in raw
+    line = json.loads(raw.splitlines()[0])
+    assert line["action"]["tool_input"]["command"] == "git push https://***@github.com/o/r.git main"
+    assert line["challenge"] == b.challenge.hex()  # the hash still refers to the unredacted action
+
+
+def log_entries(store):
+    return [json.loads(x) for x in store.log_path.read_text().splitlines()]
+
+
+def test_unredacted_entry_verifies_end_to_end_from_the_log_line_alone(store, enrolled):
+    b = binding()
+    approve(enrolled, b, store)
+    (e,) = log_entries(store)
+    assert e["redacted"] is False
+    pub = store.load_credential().public_key  # the only thing used besides the line
+    assert hashlib.sha256(e["canonical"].encode("ascii")).hexdigest() == e["challenge"]
+    pub.verify(bytes.fromhex(e["auth_data"]) + bytes.fromhex(e["challenge"]), bytes.fromhex(e["signature"]))
+    ad = AuthenticatorData(bytes.fromhex(e["auth_data"]))
+    assert ad.counter == e["counter"] and ad.rp_id_hash == fido.RP_ID_HASH and ad.flags & UP
+    assert json.loads(e["canonical"])["tool_input"]["command"] == "git push"
+    # tampering with the line breaks verification
+    with pytest.raises(Exception):
+        pub.verify(bytes.fromhex(e["auth_data"]) + hashlib.sha256(b"x").digest(), bytes.fromhex(e["signature"]))
+
+
+def test_redacted_entry_has_no_canonical_and_no_secret_but_still_proves_the_signature(store, enrolled):
+    cmd = "git push https://alice:s3cr3t@github.com/o/r.git"
+    b = bind({**EVENT, "tool_input": {"command": cmd}})
+    approve(enrolled, b, store)
+    raw = store.log_path.read_text()
+    (e,) = log_entries(store)
+    assert e["redacted"] is True and "canonical" not in e
+    assert "s3cr3t" not in raw and "alice" not in raw
+    assert e["action"]["tool_input"]["command"] == "git push https://***@github.com/o/r.git"
+    pub = store.load_credential().public_key
+    pub.verify(bytes.fromhex(e["auth_data"]) + bytes.fromhex(e["challenge"]), bytes.fromhex(e["signature"]))
+    assert e["challenge"] == b.challenge.hex()
+
+
+def test_approval_carries_auth_data_and_signature(store, enrolled):
+    a = approve(enrolled, binding(), store)
+    ad = AuthenticatorData(bytes.fromhex(a.auth_data))
+    assert ad.counter == a.counter
+    store.load_credential().public_key.verify(
+        bytes.fromhex(a.auth_data) + bytes.fromhex(a.challenge), bytes.fromhex(a.signature)
+    )
