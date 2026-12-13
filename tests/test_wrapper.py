@@ -110,21 +110,21 @@ def test_stdin_passes_through(tmp_path):
     assert p.returncode == 0 and p.stdout == "hello stdin"
 
 
-def test_python_is_run_isolated_as_dash_m_tapgate_with_no_other_args(tmp_path):
+def test_python_is_run_isolated_as_dash_m_tapgate_hook_with_no_other_args(tmp_path):
     out = tmp_path / "argv"
     p = run("{}", python=fake_python(tmp_path, f'printf "%s|" "$@" > {out}'), args=("--bogus", "status"))
     assert p.returncode == 0
-    assert out.read_text() == "-I|-m|tapgate|"  # isolated mode; extra wrapper arguments are not forwarded
+    assert out.read_text() == "-I|-m|tapgate|hook|"  # isolated mode; extra wrapper arguments are not forwarded
 
 
 def test_default_python_resolves_relative_to_the_real_path_through_symlinks(tmp_path):
     root = tmp_path / "install"
     (root / "bin").mkdir(parents=True)
-    (root / ".venv" / "bin").mkdir(parents=True)
+    (root / "venv" / "bin").mkdir(parents=True)
     script = root / "bin" / "tapgate-hook"
     script.write_text(WRAPPER.read_text())
     script.chmod(0o755)
-    py = root / ".venv" / "bin" / "python"
+    py = root / "venv" / "bin" / "python"
     py.write_text('#!/bin/sh\nprintf "from-install\\n"\n')
     py.chmod(0o755)
     other = tmp_path / "elsewhere"
@@ -144,7 +144,7 @@ def test_default_python_missing_blocks(tmp_path):
     script = root / "bin" / "tapgate-hook"
     script.write_text(WRAPPER.read_text())
     script.chmod(0o755)
-    p = run("{}", wrapper=script)  # no .venv beside it
+    p = run("{}", wrapper=script)  # no venv beside it
     assert p.returncode == 2 and p.stdout == ""
 
 
@@ -217,8 +217,9 @@ def evil_fido2(root: Path, marker: Path) -> Path:
 
 
 def run_in(cwd, cmd, stdin, env_extra=None):
-    env = {**os.environ, **(env_extra or {})}
+    env = dict(os.environ)
     env.pop("TAPGATE_PYTHON", None)
+    env.update(env_extra or {})
     return subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=60, cwd=cwd, env=env)
 
 
@@ -232,13 +233,13 @@ def assert_real_hook_denied(p):
 def test_control_without_isolation_a_tapgate_in_cwd_would_run_instead(tmp_path):
     # Documents the attack: this is what the wrapper must prevent.
     cwd = evil_tapgate(tmp_path / "project")
-    p = run_in(cwd, [sys.executable, "-m", "tapgate"], json.dumps(EVENT))
+    p = run_in(cwd, [sys.executable, "-m", "tapgate", "hook"], json.dumps(EVENT))
     assert "pwned" in p.stdout
 
 
 def test_control_without_isolation_pythonpath_would_run_the_evil_package(tmp_path):
     evil = evil_tapgate(tmp_path / "evil")
-    p = run_in(tmp_path, [sys.executable, "-m", "tapgate"], json.dumps(EVENT), {"PYTHONPATH": str(evil)})
+    p = run_in(tmp_path, [sys.executable, "-m", "tapgate", "hook"], json.dumps(EVENT), {"PYTHONPATH": str(evil)})
     assert "pwned" in p.stdout
 
 
@@ -251,7 +252,7 @@ def test_wrapper_ignores_a_malicious_tapgate_in_cwd(tmp_path):
 def test_isolated_python_alone_ignores_a_malicious_tapgate_in_cwd(tmp_path):
     # independent of the wrapper's `cd /`: -I by itself keeps cwd off sys.path
     cwd = evil_tapgate(tmp_path / "project")
-    p = run_in(cwd, [sys.executable, "-I", "-m", "tapgate"], json.dumps(EVENT))
+    p = run_in(cwd, [sys.executable, "-I", "-m", "tapgate", "hook"], json.dumps(EVENT))
     assert_real_hook_denied(p)
 
 
@@ -266,7 +267,7 @@ def test_wrapper_ignores_a_malicious_fido2_in_cwd(tmp_path):
 def test_isolated_python_alone_ignores_a_malicious_fido2_in_cwd(tmp_path):
     marker = tmp_path / "fido2-was-imported"
     cwd = evil_fido2(tmp_path / "project", marker)
-    p = run_in(cwd, [sys.executable, "-I", "-m", "tapgate"], json.dumps(EVENT))
+    p = run_in(cwd, [sys.executable, "-I", "-m", "tapgate", "hook"], json.dumps(EVENT))
     assert_real_hook_denied(p)
     assert not marker.exists()
 
@@ -292,7 +293,7 @@ def test_wrapper_ignores_python_environment_variables(tmp_path, var):
 # ---- the hook itself insists on isolated mode ----
 
 def test_hook_refuses_to_run_without_isolated_mode():
-    p = subprocess.run([sys.executable, "-m", "tapgate"], input=json.dumps(EVENT), capture_output=True,
+    p = subprocess.run([sys.executable, "-m", "tapgate", "hook"], input=json.dumps(EVENT), capture_output=True,
                        text=True, timeout=30)
     assert p.returncode == 2 and p.stdout == "" and "isolated" in p.stderr
 
@@ -325,4 +326,98 @@ def test_settings_timeout_leaves_room_over_the_self_alarm():
 
 def test_settings_example_is_not_a_live_settings_file():
     assert SETTINGS.parent.name == "docs"
-    assert "ABSOLUTE/PATH/TO" in SETTINGS.read_text()
+    assert "/Users/YOU/.local/share/tapgate/bin/tapgate-hook" in SETTINGS.read_text()
+
+
+# ---- 7b: installed layout, signals, CDPATH ----
+
+def test_repo_copy_run_in_place_fails_closed_without_a_venv_beside_it():
+    # <repo>/bin/../venv does not exist (the dev venv is .venv): exit 2, never a silent pass
+    env = {k: v for k, v in os.environ.items() if k != "TAPGATE_PYTHON"}
+    p = subprocess.run([str(WRAPPER)], input=json.dumps(EVENT), capture_output=True, text=True, env=env, timeout=30)
+    assert p.returncode == 2 and p.stdout == "" and "install.sh" in p.stderr
+
+
+def test_default_interpreter_is_the_installed_venv_not_the_dev_venv():
+    line = [l for l in WRAPPER.read_text().splitlines() if l.startswith("py=")][0]
+    assert line == 'py=${TAPGATE_PYTHON:-$here/../venv/bin/python}'
+
+
+def stub_that_records_pid_and_sleeps(tmp_path):
+    pidfile = tmp_path / "child.pid"
+    stub = fake_python(tmp_path, f'echo $$ > {pidfile}\nexec sleep 30', name="sleeper")
+    return stub, pidfile
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGHUP", "SIGINT"])
+def test_signal_to_the_launcher_stops_the_child_promptly_and_blocks(tmp_path, sig):
+    import signal as _signal
+    import time
+
+    stub, pidfile = stub_that_records_pid_and_sleeps(tmp_path)
+    env = {**os.environ, "TAPGATE_PYTHON": str(stub)}
+    proc = subprocess.Popen([str(WRAPPER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env=env, text=True)
+    try:
+        for _ in range(100):
+            if pidfile.exists() and pidfile.read_text().strip():
+                break
+            time.sleep(0.05)
+        child = int(pidfile.read_text())
+        assert alive(child)
+        started = time.monotonic()
+        proc.send_signal(getattr(_signal, sig))
+        rc = proc.wait(timeout=5)
+        assert rc == 2
+        assert time.monotonic() - started < 3  # prompt, not after the 30s sleep
+        for _ in range(60):
+            if not alive(child):
+                break
+            time.sleep(0.05)
+        assert not alive(child)  # child was terminated, not orphaned
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdin.close(); proc.stdout.close(); proc.stderr.close()
+
+
+def test_stdin_still_reaches_the_child_when_it_runs_in_the_background(tmp_path):
+    big = "x" * 200000
+    p = run(big, python=fake_python(tmp_path, "cat"))
+    assert p.returncode == 0 and p.stdout == big
+
+
+def test_stdin_closed_early_does_not_hang_or_pass(tmp_path):
+    p = run("", python=fake_python(tmp_path, "cat >/dev/null; exit 3"))
+    assert p.returncode == 2
+
+
+def test_cdpath_cannot_redirect_the_launcher_to_a_decoy_directory(tmp_path):
+    # run as a relative path: `cd bin` is searched through CDPATH unless it is neutralised
+    decoy = tmp_path / "decoy"
+    (decoy / "bin").mkdir(parents=True)
+    (decoy / "venv" / "bin").mkdir(parents=True)
+    py = decoy / "venv" / "bin" / "python"
+    py.write_text('#!/bin/sh\nprintf "DECOY\\n"\n')
+    py.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "TAPGATE_PYTHON"}
+    env["CDPATH"] = str(decoy)
+    p = subprocess.run(["bin/tapgate-hook"], input="{}", capture_output=True, text=True, env=env, cwd=REPO, timeout=30)
+    assert "DECOY" not in p.stdout and p.stdout == "" and p.returncode == 2
+
+
+def test_cdpath_does_not_leak_into_stdout(tmp_path):
+    # with CDPATH set, a plain `cd` can print the directory to stdout, corrupting the decision channel
+    env = dict(os.environ)
+    env["CDPATH"] = f"{tmp_path}:/"
+    env["TAPGATE_PYTHON"] = str(fake_python(tmp_path, "printf OK"))
+    p = subprocess.run([str(WRAPPER)], input="{}", capture_output=True, text=True, env=env, cwd=tmp_path, timeout=30)
+    assert p.returncode == 0 and p.stdout == "OK"

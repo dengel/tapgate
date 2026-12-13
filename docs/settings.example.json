@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/ABSOLUTE/PATH/TO/tapgate/bin/tapgate-hook",
+            "command": "/Users/YOU/.local/share/tapgate/bin/tapgate-hook",
             "timeout": 70,
             "onFailure": "block"
           }

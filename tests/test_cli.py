@@ -134,6 +134,21 @@ def test_python_dash_m_with_unknown_args_blocks_instead_of_passing_through():
     assert p.returncode == 2 and p.stdout == ""
 
 
-def test_no_args_is_still_the_hook():
-    p = subprocess.run([sys.executable, "-I", "-m", "tapgate"], input="garbage", capture_output=True, text=True, timeout=30)
+def test_hook_subcommand_is_the_hook():
+    p = subprocess.run([sys.executable, "-I", "-m", "tapgate", "hook"], input="garbage", capture_output=True, text=True, timeout=30)
     assert p.returncode == 0 and '"permissionDecision": "deny"' in p.stdout
+
+
+def test_bare_invocation_is_not_a_hook_any_more():
+    p = subprocess.run([sys.executable, "-I", "-m", "tapgate"], input="{}", capture_output=True, text=True, timeout=30)
+    assert p.returncode == 2 and p.stdout == "" and "usage" in p.stderr and "hook" in p.stderr
+
+
+def test_hook_with_extra_arguments_is_a_usage_error_not_a_hook():
+    p = subprocess.run([sys.executable, "-I", "-m", "tapgate", "hook", "x"], input="{}", capture_output=True, text=True, timeout=30)
+    assert p.returncode == 2 and p.stdout == ""
+
+
+def test_cli_main_refuses_hook_mode(store):
+    code, out, err = run(["hook"], store)
+    assert code == 2 and out == "" and "bin/tapgate-hook" in err

@@ -6,7 +6,7 @@ A YubiKey/FIDO2-gated approval layer for Claude Code `PreToolUse` hooks.
 
 **Threat model (v1 is advisory):** it guards against a prompt-injected or misbehaving agent that runs as your user and cannot touch the key. Against a same-user agent that is actively working around it, v1 is a speed bump, not a wall. It is defeated by:
 
-- same-user writes to `~/.claude/settings.json` (removing the hook), the hook script, `.venv/site-packages` (`tapgate`, `fido2`), or the credential store;
+- same-user writes to `~/.claude/settings.json` (removing the hook), the hook script, the installed venv `~/.local/share/tapgate/venv` and the launcher beside it (`tapgate`, `fido2`), or the credential store;
 - push paths the Bash hook never sees: a script file, a git alias, or another tool.
 
 Real enforcement needs the v2 broker: a separate process, running as a different user, holds the secrets an action needs (e.g. the git push token) and releases them only after a valid signed approval. Out of scope: an attacker who holds your key.
@@ -21,25 +21,30 @@ Approvals are appended to `~/.config/tapgate/approvals.log` (directory 0700, fil
 
 ## Install and use
 
-Requires macOS and Python 3.11+. These are your steps; nothing here edits your Claude Code settings for you.
+Requires macOS and Python 3.11+. These are your steps; nothing here edits your Claude Code settings for you, and an agent should not run them.
 
-1. **Install** (from the repository root):
+1. **Install** with the installer script, run by you from a checkout:
 
    ```sh
-   python3 -m venv .venv
-   .venv/bin/pip install -e .
+   scripts/install.sh
    ```
+
+   It creates `~/.local/share/tapgate/venv`, installs this repository into it with a plain (non-editable) `pip install .`, and copies `bin/tapgate-hook` to `~/.local/share/tapgate/bin/tapgate-hook`. Re-run it to update; to change the location set `TAPGATE_PREFIX`, and to pick the interpreter set `TAPGATE_INSTALL_PYTHON` (the default is the one the repo's `.venv` uses, else `python3`). Dependencies are installed unpinned for now; a hash-pinned lockfile is planned before v1.
+
+   Install from a **clean, reviewed commit**. The installer copies the working tree, so it refuses to run if `git status` shows any uncommitted or untracked change, or if the directory is not a git checkout (override only with `TAPGATE_ALLOW_DIRTY=1`, which records `(dirty)` or `unknown`). The installed commit is printed and written to `~/.local/share/tapgate/INSTALLED_FROM`.
+
+   **Never point the hook at a dev checkout or an editable install** (`pip install -e`, the repo `.venv`). The hook would then run code that an agent working in that checkout can edit, and edits made with the Edit tool are not seen by the Bash hook. The installed copy under `~/.local/share/tapgate` is the code the hook runs. The launcher in a source checkout has no `venv` beside it and fails closed (exit 2).
 
 2. **Enroll your key** (one touch; a non-resident ES256 credential for the rpId `tapgate.local` is created and its id and public key are stored in `~/.config/tapgate/`, never in the repo):
 
    ```sh
-   .venv/bin/python -m tapgate enroll      # prints "Touch your security key to enroll..."
-   .venv/bin/python -m tapgate status      # enrolled?, credential id prefix, signCount; never touches the key
+   ~/.local/share/tapgate/venv/bin/python -I -m tapgate enroll   # prints "Touch your security key to enroll..."
+   ~/.local/share/tapgate/venv/bin/python -I -m tapgate status   # enrolled?, credential id prefix, signCount; never touches the key
    ```
 
    `enroll --overwrite` replaces an existing credential. With no credential, every gated command is denied.
 
-3. **Add the hook** to `~/.claude/settings.json` (or a project's `.claude/settings.json`) by copying the entry from [`docs/settings.example.json`](docs/settings.example.json) and replacing `/ABSOLUTE/PATH/TO/tapgate` with this repository's path. Leaving the placeholder blocks every Bash call, which is the safe failure.
+3. **Add the hook** to `~/.claude/settings.json` (or a project's `.claude/settings.json`) by copying the entry from [`docs/settings.example.json`](docs/settings.example.json) and replacing `/Users/YOU` with your home directory. Leaving the placeholder blocks every Bash call, which is the safe failure.
 
    ```json
    {
@@ -50,7 +55,7 @@ Requires macOS and Python 3.11+. These are your steps; nothing here edits your C
            "hooks": [
              {
                "type": "command",
-               "command": "/ABSOLUTE/PATH/TO/tapgate/bin/tapgate-hook",
+               "command": "/Users/YOU/.local/share/tapgate/bin/tapgate-hook",
                "timeout": 70,
                "onFailure": "block"
              }
@@ -63,11 +68,13 @@ Requires macOS and Python 3.11+. These are your steps; nothing here edits your C
 
    Field names are from the Claude Code hooks reference (https://code.claude.com/docs/en/hooks.md, checked against Claude Code 2.1.332): `hooks.PreToolUse[].matcher` (here the tool name `Bash`), and in each handler `type: "command"`, `command`, `timeout` (seconds) and `onFailure` (`"continue"` or `"block"`, Claude Code 2.1.295 or later; see "Block the action when a hook fails"). Without `onFailure: "block"` a crashed or timed-out hook lets the tool call go ahead. `timeout: 70` sits above tapgate's own 55-second deadline plus interpreter startup.
 
-   `bin/tapgate-hook` runs `python -I -m tapgate` from `/` (the repository `.venv` unless `TAPGATE_PYTHON` is set, which must be an absolute path). Isolated mode matters: the hook's working directory is the agent's project, and without `-I` a `tapgate/` or `fido2/` directory there, or `PYTHONPATH`, would be imported instead of the real code. The hook itself refuses to run unless Python is in isolated mode. The wrapper turns every nonzero exit, including a missing interpreter, a crash before tapgate starts, or death by signal, into exit 2, which blocks.
+   **tapgate must be the only `PreToolUse` hook on `Bash` that can return `updatedInput`.** If another hook rewrites the command after (or before) tapgate runs, Claude Code would execute a command other than the one you approved. Keep other Bash hooks to observation or blocking.
+
+   `bin/tapgate-hook` runs `python -I -m tapgate hook` from `/` (the installed venv unless `TAPGATE_PYTHON` is set, which must be an absolute path). Isolated mode matters: the hook's working directory is the agent's project, and without `-I` a `tapgate/` or `fido2/` directory there, or `PYTHONPATH`, would be imported instead of the real code. The hook itself refuses to run unless Python is in isolated mode, and a bare `python -m tapgate` prints usage and exits 2. The launcher forwards TERM, HUP and INT to the child and blocks, and turns every nonzero exit, including a missing interpreter, a crash before tapgate starts, or death by signal, into exit 2, which blocks.
 
 4. **What a tap looks like.** When Claude runs a gated command (first target: `git push`), a dialog appears with the full command and parameters. Click **Tap key to approve**, then touch the key while it blinks. Anything else (Deny, closing the dialog, waiting too long, a wrong or missing key) denies. An approved call runs without Claude Code's own permission prompt, so only click approve for commands you have read.
 
-5. **Remove it.** Delete the hook entry from your settings. Optionally delete `~/.config/tapgate/` (credential, counter, audit log). The credential is non-resident, so nothing is stored on the key itself.
+5. **Remove it.** Delete the hook entry from your settings. Optionally delete `~/.local/share/tapgate/` (the installed copy) and `~/.config/tapgate/` (credential, counter, audit log). The credential is non-resident, so nothing is stored on the key itself.
 
 ## Using the approval
 

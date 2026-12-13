@@ -42,7 +42,7 @@ def make_gate(
                 st.load_credential()
                 st.load_counter()
             except FidoError as exc:
-                return deny(f"tapgate: not ready to approve ({exc}); run `python -m tapgate enroll`")
+                return deny(f"tapgate: not ready to approve ({exc}); enroll with `python -I -m tapgate enroll` from the installed venv")
             try:
                 binding = bind(event)
             except BindingError as exc:

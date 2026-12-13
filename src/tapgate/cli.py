@@ -1,6 +1,6 @@
 """Human-run subcommands: `python -m tapgate enroll [--overwrite]` and `status`.
 
-`python -m tapgate` with no arguments is the hook (see __main__). These commands
+`python -I -m tapgate hook` is the hook (see __main__ and bin/tapgate-hook). These commands
 are run by the user in a terminal, never by the hook.
 """
 
@@ -30,6 +30,7 @@ def _parser(err: TextIO) -> _Parser:
     e = sub.add_parser("enroll", help="create and store the credential (asks for a touch)")
     e.add_argument("--overwrite", action="store_true", help="replace an existing credential")
     sub.add_parser("status", help="show whether a credential is enrolled (does not touch the key)")
+    sub.add_parser("hook", help="run as a PreToolUse hook; started by bin/tapgate-hook, not by hand")
     for sp in sub.choices.values():
         sp._stderr = err  # type: ignore[attr-defined]
     return p
@@ -48,6 +49,9 @@ def main(
         args = _parser(err).parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else USAGE_ERROR
+    if args.command == "hook":
+        err.write("tapgate: the hook is started as `python -I -m tapgate hook` (see bin/tapgate-hook)\n")
+        return USAGE_ERROR
     st = store or Store()
     if args.command == "status":
         return _status(st, out)
