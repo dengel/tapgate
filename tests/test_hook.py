@@ -1,6 +1,7 @@
 import io
 import json
 import shlex
+import signal
 import subprocess
 import sys
 
@@ -235,6 +236,10 @@ def ev(e):
         return allow("ok")
     if mode == "pass":
         return passthrough()
+    if mode == "sleep":
+        os.write(2, b"ready\\n")
+        import time
+        time.sleep(30)
     return allow("ok")
 code = hook.main(evaluate=ev)
 sys.stdout.flush()
@@ -281,3 +286,28 @@ def test_closed_stdout_pipe_never_fails_open(raw):
         input=raw, capture_output=True, text=True, timeout=30,
     )
     assert p.stdout.strip() in ("0", "2"), p.stdout
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+def test_termination_signals_deny(sig):
+    p = subprocess.Popen(
+        [sys.executable, "-c", DRIVER, "sleep"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    p.stdin.write(json.dumps(event()))
+    p.stdin.close()
+    assert p.stderr.readline().strip() == "ready"
+    p.send_signal(sig)
+    out, _ = p.communicate(timeout=30)
+    assert p.returncode == 0  # not 143 / 129
+    d = parsed(out)
+    assert d["permissionDecision"] == "deny" and "terminated" in d["permissionDecisionReason"]
+
+
+def test_closed_fd2_exits_2():
+    p = subprocess.run(
+        ["bash", "-c", f"{shlex.quote(sys.executable)} -m tapgate 2>&-"],
+        input=json.dumps(event()), capture_output=True, text=True, timeout=30,
+    )
+    assert p.returncode == 2
+    assert p.stdout == ""

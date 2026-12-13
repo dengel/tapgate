@@ -42,6 +42,11 @@ class HookTimeout(Exception):
     """The hook ran out of time."""
 
 
+class HookTerminated(Exception):
+    """The hook was told to stop (SIGTERM/SIGHUP). Default handling exits 143/129,
+    which Claude Code treats as a non-blocking error, so we turn it into a deny."""
+
+
 @dataclass(frozen=True)
 class Decision:
     outcome: str
@@ -123,6 +128,8 @@ def decide(
         return deny(f"tapgate: bad hook input ({exc})")
     except HookTimeout:
         return deny("tapgate: timed out")
+    except HookTerminated:
+        return deny("tapgate: terminated by signal")
     except BaseException as exc:  # noqa: BLE001 - fail closed on everything
         return deny(f"tapgate: internal error ({type(exc).__name__})")
 
@@ -144,6 +151,8 @@ def _read_and_decide(stdin: Any, evaluate: Callable[[dict[str, Any]], Decision])
         raw = read_capped(stdin)
     except HookTimeout:
         return deny("tapgate: timed out")
+    except HookTerminated:
+        return deny("tapgate: terminated by signal")
     except BaseException as exc:  # noqa: BLE001
         return deny(f"tapgate: could not read input ({type(exc).__name__})")
     if raw is None:
@@ -153,6 +162,20 @@ def _read_and_decide(stdin: Any, evaluate: Callable[[dict[str, Any]], Decision])
 
 def _on_alarm(signum: int, frame: Any) -> None:
     raise HookTimeout()
+
+
+def _on_term(signum: int, frame: Any) -> None:
+    raise HookTerminated()
+
+
+def _install_handlers(timeout: int) -> None:
+    try:
+        signal.signal(signal.SIGTERM, _on_term)
+        signal.signal(signal.SIGHUP, _on_term)
+        signal.signal(signal.SIGALRM, _on_alarm)
+        signal.alarm(timeout)
+    except (ValueError, AttributeError, OSError):
+        pass  # not the main thread / no such signal; the harness timeout remains
 
 
 def main(
@@ -170,15 +193,15 @@ def main(
     try:
         if stdin is None:
             stdin = sys.stdin.buffer
+        _install_handlers(timeout)
         if stdout is None:
+            try:
+                os.fstat(2)
+            except OSError:
+                return 2  # fd 2 closed: dup(1) would land on it and break isolation
             saved = os.dup(1)
             os.dup2(2, 1)
             stdout = owned = os.fdopen(saved, "w")
-        try:
-            signal.signal(signal.SIGALRM, _on_alarm)
-            signal.alarm(timeout)
-        except (ValueError, AttributeError, OSError):
-            pass  # no SIGALRM here; the harness timeout (onFailure: block) remains
         try:
             decision = _read_and_decide(stdin, evaluate)
         finally:
