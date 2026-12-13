@@ -122,18 +122,27 @@ class Store:
         os.chmod(self.root, 0o700)
 
     @contextlib.contextmanager
-    def lock(self) -> Iterator[None]:
-        """Exclusive lock so two hooks cannot race on the counter or the key."""
+    def _flock(self, name: str) -> Iterator[None]:
         try:
             self._ensure_dir()
-            fd = os.open(self.root / "lock", os.O_RDWR | os.O_CREAT, 0o600)
+            fd = os.open(self.root / name, os.O_RDWR | os.O_CREAT, 0o600)
         except OSError as exc:
             raise FidoError(f"cannot open store ({type(exc).__name__})") from exc
         try:
+            # Blocks until free. A SIGALRM/SIGTERM handler that raises (HookTimeout,
+            # HookTerminated) interrupts the wait, which the hook turns into a deny.
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:
             os.close(fd)  # releases the lock
+
+    def lock(self) -> contextlib.AbstractContextManager[None]:
+        """Exclusive lock so two hooks cannot race on the counter or the key."""
+        return self._flock("lock")
+
+    def approval_lock(self) -> contextlib.AbstractContextManager[None]:
+        """Held across the dialog AND the tap: one approval in flight at a time."""
+        return self._flock("approval.lock")
 
     def _write(self, path: Path, data: dict[str, Any], exclusive: bool = False) -> None:
         self._ensure_dir()

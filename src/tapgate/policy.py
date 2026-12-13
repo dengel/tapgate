@@ -16,7 +16,7 @@ import re
 import shlex
 from typing import Any, Callable
 
-from tapgate.hook import Decision, deny, passthrough
+from tapgate.hook import Decision, HookTerminated, HookTimeout, deny, passthrough
 
 MAX_DEPTH = 6
 
@@ -295,12 +295,16 @@ def evaluate(
         return deny("tapgate: Bash call without a command string")
     try:
         gated = is_gated(command)
+    except (HookTimeout, HookTerminated):
+        raise  # decide() reports these with their own reasons
     except Exception as exc:  # noqa: BLE001 - policy error must never pass through
         return deny(f"tapgate: policy error ({type(exc).__name__})")
     if not gated:
         return passthrough("not gated")
     try:
         result = gate(event)
+    except (HookTimeout, HookTerminated):
+        raise
     except Exception as exc:  # noqa: BLE001
         return deny(f"tapgate: approval error ({type(exc).__name__})")
     if not isinstance(result, Decision) or result.outcome not in ("allow", "deny"):

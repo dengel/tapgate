@@ -79,29 +79,46 @@ def escape_text(text: str) -> str:
     return "".join(out)
 
 
-def describe_action(event: dict[str, Any]) -> str:
-    """The thing being approved, as text: the command for Bash, else the tool input."""
-    tool_input = event.get("tool_input")
-    command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    if event.get("tool_name") == "Bash" and isinstance(command, str):
-        return command
-    return json.dumps(tool_input, sort_keys=True, ensure_ascii=False)
+def _json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
-def build_message(event: dict[str, Any], binding: Binding) -> tuple[str, str]:
-    """(title, body). The body shows the whole action, escaped; nothing is cut.
+def build_message(binding: Binding) -> tuple[str, str]:
+    """(title, body). The body shows EVERYTHING that is signed, escaped; nothing is cut.
 
-    Raises PromptError if it is too long to display in full.
+    Rendered from binding.fields, i.e. the decoded signed bytes, so what is shown
+    is what is signed by construction, whatever happens to the caller's event.
+
+    The signature covers all of tool_input, so every key is shown: the Bash command
+    first, then every other key as `key: <json value>` (sorted). The agent's own
+    `description` is labelled as unverified, and a sandbox bypass is called out.
+    Raises PromptError if the whole body is too long to display in full.
     """
-    action = describe_action(event)
+    fields = binding.fields
+    tool_input = fields["tool_input"]
+    tool_name = fields["tool_name"]
+    command = tool_input.get("command")
+    show_command = tool_name == "Bash" and isinstance(command, str)
+
     lines = [
-        f"Tool: {escape_text(str(event.get('tool_name', '')))}",
-        f"Directory: {escape_text(str(event.get('cwd', '')))}",
-        f"Session: {escape_text(str(event.get('session_id', ''))[:8])}   Fingerprint: {binding.challenge.hex()[:8]}",
+        f"Tool: {escape_text(str(tool_name))}",
+        f"Directory: {escape_text(fields['cwd'])}",
+        f"Session: {escape_text(fields['session_id'][:8])}   Fingerprint: {binding.challenge.hex()[:8]}",
     ]
-    if any(ord(c) > 127 for c in action):
-        lines.append("WARNING: the command contains non-ASCII characters")
-    lines += ["", "Command:", escape_text(action)]
+    if tool_input.get("dangerouslyDisableSandbox"):
+        lines.append("WARNING: runs OUTSIDE the sandbox")
+    if any(ord(c) > 127 for c in _json(tool_input)):
+        lines.append("WARNING: the request contains non-ASCII characters")
+    if show_command:
+        lines += ["", "Command:", escape_text(command)]
+    rest = {k: v for k, v in tool_input.items() if not (show_command and k == "command")}
+    if rest:
+        lines += ["", "Other parameters:" if show_command else "Parameters:"]
+        for key in sorted(rest):
+            label = "Agent's description (unverified)" if key == "description" else escape_text(key)
+            value = rest[key]
+            text = value if key == "description" and isinstance(value, str) else _json(value)
+            lines.append(f"{label}: {escape_text(text)}")
     body = "\n".join(lines)
     if len(body) > MAX_BODY_CHARS:
         raise PromptError(f"too long to display in full ({len(body)} > {MAX_BODY_CHARS} chars)")

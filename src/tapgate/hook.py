@@ -231,9 +231,9 @@ def main(
 
 def policy_evaluate(event: dict[str, Any]) -> Decision:
     """Import the policy lazily so a failed import is a deny inside decide()."""
-    from tapgate import policy
+    from tapgate import gate, policy
 
-    return policy.evaluate(event)
+    return policy.evaluate(event, gate=gate.make_gate())
 
 
 def cli() -> None:

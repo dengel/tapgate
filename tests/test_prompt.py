@@ -1,3 +1,4 @@
+import json
 import subprocess
 import unicodedata
 
@@ -67,7 +68,7 @@ def test_spoofed_command_is_visibly_different():
 def test_message_shows_the_whole_command_when_it_fits():
     cmd = "git push origin main " + "x" * 1000 + " --force-with-lease"
     ev = {**EVENT, "tool_input": {"command": cmd}}
-    title, body = build_message(ev, bind(ev))
+    title, body = build_message(bind(ev))
     assert cmd in body  # nothing cut
     assert body.endswith("--force-with-lease")
 
@@ -75,18 +76,18 @@ def test_message_shows_the_whole_command_when_it_fits():
 def test_message_too_long_to_show_is_an_error_not_a_truncation():
     ev = {**EVENT, "tool_input": {"command": "git push " + "x" * 5000}}
     with pytest.raises(PromptError, match="too long"):
-        build_message(ev, bind(ev))
+        build_message(bind(ev))
     # escaping can make text longer: that counts against the limit too
     ev = {**EVENT, "tool_input": {"command": "\u202e" * 400}}
     with pytest.raises(PromptError):
-        build_message(ev, bind(ev))
+        build_message(bind(ev))
 
 
 def test_message_contents_and_escaping():
     cmd = "git push\nrm -rf ~ \u202e"
     ev = {**EVENT, "tool_input": {"command": cmd}, "cwd": "/p\u202e/q", "session_id": "abcdef0123456789"}
     b = bind(ev)
-    title, body = build_message(ev, b)
+    title, body = build_message(b)
     lines = body.split("\n")
     assert lines[0] == "Tool: Bash"
     assert lines[1].startswith("Directory: /p") and "\\u202e" in lines[1]
@@ -97,13 +98,13 @@ def test_message_contents_and_escaping():
 
 
 def test_plain_ascii_command_has_no_warning():
-    _, body = build_message(EVENT, bind(EVENT))
+    _, body = build_message(bind(EVENT))
     assert "WARNING" not in body and body.endswith("git push origin main")
 
 
 def test_non_bash_tool_shows_its_input_escaped():
     ev = {**EVENT, "tool_name": "Write", "tool_input": {"file_path": "/etc/x", "content": "a\x1b"}}
-    _, body = build_message(ev, bind(ev))
+    _, body = build_message(bind(ev))
     assert "/etc/x" in body and "\x1b" not in body and "u001b" in body
 
 
@@ -169,3 +170,94 @@ def test_confirm_infrastructure_failure_raises_prompt_error(monkeypatch, run):
 def test_osascript_path_is_absolute():
     # every test above patches subprocess.run; nothing here shows a real dialog
     assert prompt.OSASCRIPT == "/usr/bin/osascript"
+
+
+# ---- everything that is signed is shown ----
+
+def test_every_key_in_the_signed_tool_input_appears_in_the_body():
+    ti = {
+        "command": "git push origin main",
+        "description": "Push the branch",
+        "timeout": 120000,
+        "run_in_background": True,
+        "dangerouslyDisableSandbox": True,
+        "cwd_override": None,
+        "nested": {"b": [1, 2], "a": "x"},
+        "weird\u202ekey": "v",
+    }
+    ev = {**EVENT, "tool_input": ti}
+    _, body = build_message(bind(ev))
+    for key, value in ti.items():
+        assert escape_text(key) in body or key in ("description", "command"), key
+    assert "git push origin main" in body
+    assert "timeout: 120000" in body
+    assert "run_in_background: true" in body
+    assert "cwd_override: null" in body
+    assert 'nested: {"a": "x", "b": [1, 2]}' in body  # sorted keys, JSON values
+    assert "weird\\u202ekey: \"v\"" in body  # even key names are escaped
+    assert "\u202e" not in body
+
+
+def test_other_parameters_are_sorted_and_escaped():
+    ti = {"command": "ls", "zeta": "a\x1bb", "alpha": 1}
+    ev = {**EVENT, "tool_input": ti}
+    _, body = build_message(bind(ev))
+    lines = body.split("\n")
+    assert lines.index("Other parameters:") < lines.index("alpha: 1") < lines.index('zeta: "a\\\\u001bb"')
+
+
+@pytest.mark.parametrize("flag,expected", [(True, True), ("true", True), (1, True), (False, False), (0, False), (None, False)])
+def test_sandbox_bypass_is_called_out(flag, expected):
+    ev = {**EVENT, "tool_input": {"command": "git push", "dangerouslyDisableSandbox": flag}}
+    _, body = build_message(bind(ev))
+    assert ("WARNING: runs OUTSIDE the sandbox" in body) is expected
+    assert f"dangerouslyDisableSandbox: {json.dumps(flag)}" in body  # still listed as a parameter
+
+
+def test_description_is_labelled_unverified():
+    ev = {**EVENT, "tool_input": {"command": "git push", "description": "Just a harmless status check"}}
+    _, body = build_message(bind(ev))
+    assert "Agent's description (unverified): Just a harmless status check" in body
+    assert "\ndescription:" not in body
+
+
+def test_description_is_escaped_too():
+    ev = {**EVENT, "tool_input": {"command": "git push", "description": "ok\u202e\nfake line"}}
+    _, body = build_message(bind(ev))
+    assert "ok\\u202e\\nfake line" in body
+    assert "\nfake line" not in body
+
+
+def test_extra_parameters_count_toward_the_size_limit():
+    ev = {**EVENT, "tool_input": {"command": "git push", "description": "d" * 1600}}
+    with pytest.raises(PromptError, match="too long"):
+        build_message(bind(ev))
+
+
+def test_non_ascii_anywhere_in_the_request_warns():
+    ev = {**EVENT, "tool_input": {"command": "git push", "description": "caf\u00e9"}}
+    _, body = build_message(bind(ev))
+    assert "non-ASCII" in body
+
+
+def test_command_that_is_not_a_string_is_shown_as_a_parameter():
+    ev = {**EVENT, "tool_input": {"command": ["git", "push"]}}
+    _, body = build_message(bind(ev))
+    assert 'command: ["git", "push"]' in body
+
+
+def test_body_is_rendered_from_the_bound_bytes_not_the_live_event():
+    ev = {**EVENT, "tool_input": {"command": "git push origin main", "nested": {"a": [1]}},
+          "cwd": "/home/u/proj", "session_id": "sess-abcdef12", "tool_name": "Bash"}
+    b = bind(ev)
+    _, before = build_message(b)
+    ev["tool_input"]["command"] = "rm -rf ~"
+    ev["tool_input"]["nested"]["a"].append(2)
+    ev["tool_input"]["injected"] = "x"
+    ev["cwd"] = "/elsewhere"
+    ev["tool_name"] = "Write"
+    ev["session_id"] = "other"
+    _, after = build_message(b)
+    assert after == before
+    assert "git push origin main" in after and "rm -rf" not in after
+    assert "injected" not in after and "/elsewhere" not in after and "Tool: Bash" in after
