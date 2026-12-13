@@ -14,3 +14,7 @@ Real enforcement needs the v2 broker: a separate process, running as a different
 **Failure behavior:** the hook code turns every error, bad signature, or missing key into a deny. A hook timeout only blocks the call if you use the shipped settings (`timeout: 60`, `onFailure: "block"`); otherwise Claude Code lets the call proceed.
 
 Status: early development.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
