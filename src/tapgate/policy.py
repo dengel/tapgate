@@ -16,6 +16,7 @@ import re
 import shlex
 from typing import Any, Callable
 
+from tapgate import heredoc
 from tapgate.hook import Decision, HookTerminated, HookTimeout, deny, passthrough
 
 MAX_DEPTH = 6
@@ -243,10 +244,197 @@ def _segment_gated(t: list[str], depth: int, git_mentioned: bool) -> bool:
     return False
 
 
+# Commands that take a heredoc as a program: interpreters (a body gates only if it mentions git).
+_INTERPRETER_NAME = re.compile(
+    r"(?:python[\d.]*|node(?:js)?|ruby|perl|php|lua|osascript|awk|gawk|deno|bun|pwsh|"
+    r"powershell|tclsh|irb|jshell|swift|Rscript|julia)"
+)
+# Words that, anywhere in the command outside the bodies, make a `cat` body possibly executable.
+_ANY_EXECUTOR = re.compile(
+    r"\b(?:sh|bash|zsh|dash|ksh|ash|fish|csh|tcsh|eval|source|tee|dd|"
+    r"xargs|ssh|mosh|docker|podman|kubectl|su|sudo|doas|env|nohup|nc|ncat|telnet|adb|tmux|"
+    r"screen|sshpass|script|watch|parallel|find|exec|timeout|time|command|builtin|at|batch)\b"
+    r"|(?:^|[\s;&|(])\.\s+\S"
+)
+_OUTPUT_REDIRECT = re.compile(r"^\d*>|^&>")
+
+
+def _find_receiver(text: str, index: int, depth: int) -> list[str] | None:
+    """The simple command (tokens) that carries heredoc `index`, also inside $( ) bodies."""
+    if depth > MAX_DEPTH:
+        return None
+    name = heredoc.marker(index)[1:]
+    try:
+        segments = _split_segments(text)
+    except ValueError:
+        return None
+    for seg in segments:
+        if name in seg:
+            return seg
+    for body in _substitution_bodies(text):
+        found = _find_receiver(body, index, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+def _git_message_sink(args: list[str]) -> bool:
+    """git commit/tag/notes reading the message from stdin (-F - / --file=- / /dev/stdin)."""
+    j = 0
+    while j < len(args):
+        a = args[j]
+        if a in ("-C", "-c"):
+            j += 2
+        elif a.startswith("-"):
+            j += 1
+        else:
+            break
+    if j >= len(args) or args[j] not in ("commit", "tag", "notes"):
+        return False
+    rest = args[j + 1 :]
+    stdin = ("-", "/dev/stdin")
+    for k, a in enumerate(rest):
+        if a in ("-F", "--file") and k + 1 < len(rest) and rest[k + 1] in stdin:
+            return True
+        if a in ("-F-", "--file=-", "--file=/dev/stdin", "-F/dev/stdin"):
+            return True
+    return False
+
+
+def _gh_body_from_stdin(args: list[str]) -> bool:
+    for k, a in enumerate(args):
+        if a in ("--body-file", "-F") and k + 1 < len(args) and args[k + 1] in ("-", "/dev/stdin"):
+            return True
+        if a in ("--body-file=-", "--body-file=/dev/stdin"):
+            return True
+    return False
+
+
+def _receiver_kind(seg: list[str] | None, whole: str) -> str:
+    """'data' (an allowlisted message sink), 'interpreter', or 'script' (anything else)."""
+    if seg is None:
+        return "script"
+    names = [os.path.basename(t) for t in seg]
+    if any(n in _SHELLS or n in ("eval", "source", ".") for n in names):
+        return "script"
+    if any(_INTERPRETER_NAME.fullmatch(n) for n in names):
+        return "interpreter"
+    i = 0
+    while i < len(seg) and (_ENV_ASSIGN.match(seg[i]) or seg[i] in _RESERVED):
+        i += 1
+    if i >= len(seg):
+        return "script"
+    cmd = names[i]
+    if cmd == "git":
+        return "data" if _git_message_sink(seg[i + 1 :]) else "script"
+    if cmd == "gh":
+        return "data" if _gh_body_from_stdin(seg[i + 1 :]) else "script"
+    if cmd == "cat":
+        views = (whole, whole.translate(_QUOTING))
+        redirected = any(_OUTPUT_REDIRECT.match(t) for t in seg)
+        if redirected or "|" in whole or any(_ANY_EXECUTOR.search(v) for v in views):
+            return "script"
+        return "data"
+    return "script"  # cat/tee with a redirect, at, batch, unknown commands, ...
+
+
+_CLOSERS = re.compile(r"[ \t\n]*[)`]?\"?[ \t\n]*")
+
+
+def _has_unquoted_grouping(text: str) -> bool:
+    """True if ( ) { } or a backtick appears outside quotes: a group, subshell or substitution."""
+    quote = None
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if quote:
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c in "(){}`":
+            return True
+        i += 1
+    return False
+
+
+def _lone_final_sink(scan: heredoc.Scan, h: heredoc.Heredoc) -> bool:
+    """The data exemption holds only for a lone, final message sink.
+
+    A message sink STORES its body (git keeps the message, `cat` prints it); a later
+    command can read it back and run it (`git commit -F - <<EOF && cat
+    .git/COMMIT_EDITMSG > p && ./p`), and a redirect or group around a plain `cat`
+    can turn it into a file write. So the body is data only if the command text has
+    no `>` at all (which also rules out `<>`), no unquoted group, subshell or
+    backtick, and nothing at all after this heredoc except the closing quote and
+    parenthesis of `"$(cat <<EOF ... EOF)"`: no later command on its line, none
+    after the terminator. Anything else is analysed as a script.
+    """
+    text = scan.text
+    if ">" in text or _has_unquoted_grouping(text):
+        return False
+    m = heredoc.marker(h.index)
+    pos = text.rfind(m)
+    return pos >= 0 and _CLOSERS.fullmatch(text[pos + len(m) :]) is not None
+
+
+def _heredocs_gated(scan: heredoc.Scan, depth: int) -> bool:
+    """Decide what each stripped-out heredoc body is, from the command that receives it.
+
+    INVARIANT: a heredoc body is exempt only for a lone, final message-sink command
+    (see _lone_final_sink). New sinks must be added deliberately, in _receiver_kind.
+
+    - allowlisted message sink (git commit/tag/notes -F -, gh --body-file -, a plain
+      `cat` with no redirect, pipe, tee, dd or executor in the command), and it is the
+      lone, final command: data. An unquoted delimiter leaves $( ) and backticks
+      live, so those are analysed.
+    - interpreter (python, node, ruby, perl, osascript, ...): gated iff the body
+      mentions git; the body is not treated as shell lines.
+    - everything else, including cat/tee with a redirect, at, batch, a sink that is
+      followed by anything or wrapped in a group, and unknown commands: the body may
+      be written to a file and run, or handed to a shell, so it is analysed as a script.
+    """
+    for h in scan.heredocs:
+        body = h.body
+        seg = _find_receiver(scan.text, h.index, depth)
+        kind = _receiver_kind(seg, scan.text)
+        if kind == "data" and not _lone_final_sink(scan, h):
+            kind = "script"
+        if kind == "script":
+            if _gated(body, depth + 1):
+                return True
+        elif kind == "interpreter":
+            if _GIT.search(body) or _GIT.search(body.translate(_QUOTING)):
+                return True
+        elif not h.quoted:
+            if any(_gated(sub, depth + 1) for sub in _substitution_bodies(body)):
+                return True
+    return False
+
+
 def _gated(text: str, depth: int) -> bool:
     if depth > MAX_DEPTH:
         return True  # too deeply nested to analyse
     text = text.replace("\\\n", "")  # line continuations: gi\<nl>t == git
+    try:
+        scan = heredoc.strip_heredocs(text)
+    except heredoc.HeredocError:
+        return _gated_text(text, depth)  # unsure: the old, raw, over-gating checks
+    if not scan.heredocs:
+        return _gated_text(text, depth)
+    try:
+        _split_segments(scan.text)
+    except ValueError:
+        return _gated_text(text, depth)  # the stripped command must itself tokenise
+    return _gated_text(scan.text, depth) or _heredocs_gated(scan, depth)
+
+
+def _gated_text(text: str, depth: int) -> bool:
+    """The checks on a command text. Heredoc bodies are already out of it, or the
+    text is raw (and then they are analysed like any other lines)."""
     stripped = text.translate(_QUOTING)  # g''it, "git" "push", pu\sh
     dynamic = any(c in text for c in _DYNAMIC_CHARS)
     if _GIT.search(stripped) and (_GIT_ENV_ASSIGN.search(text) or _GIT_ENV_ASSIGN.search(stripped)):
