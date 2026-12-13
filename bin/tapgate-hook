@@ -1,0 +1,51 @@
+#!/bin/sh
+# tapgate-hook: fail-closed launcher for the tapgate PreToolUse hook.
+#
+# Runs `python -m tapgate` with NO arguments (stdin passes straight through) and
+# maps every nonzero outcome to exit 2, which Claude Code treats as a block:
+# interpreter missing or broken (127, 126), import errors or crashes (1), death by
+# signal (128+n), anything. Only an exit status of exactly 0 stays 0. This closes
+# failures that happen before tapgate's own fail-closed wrapper starts running.
+#
+# It runs Python in isolated mode (-I) from `/`: the hook's working directory is the
+# agent's project, and without -I that directory (and PYTHONPATH and friends) would be
+# searched first, letting a file named tapgate/ or fido2/ there run as the hook.
+#
+# It writes nothing to stdout itself; stdout is the hook's decision channel.
+#
+# TAPGATE_PYTHON overrides the interpreter. The default is the repository's
+# .venv/bin/python, found relative to this script's real path (symlinks followed).
+
+fail() {
+    printf 'tapgate-hook: %s\n' "$1" >&2
+    exit 2
+}
+
+# If this launcher itself is signalled, block (the trap runs once a running child returns).
+trap 'exit 2' HUP INT TERM
+
+self=$0
+while [ -h "$self" ]; do
+    dir=$(cd "$(dirname "$self")" 2>/dev/null && pwd -P) || fail "cannot resolve script directory"
+    link=$(readlink "$self") || fail "cannot read symlink $self"
+    case $link in
+        /*) self=$link ;;
+        *) self=$dir/$link ;;
+    esac
+done
+here=$(cd "$(dirname "$self")" 2>/dev/null && pwd -P) || fail "cannot resolve script directory"
+
+py=${TAPGATE_PYTHON:-$here/../.venv/bin/python}
+case $py in
+    /*) ;;
+    *) fail "python path must be absolute: $py" ;;
+esac
+[ -f "$py" ] && [ -x "$py" ] || fail "python not found or not executable: $py"
+
+cd / || fail "cannot change directory to /"
+"$py" -I -m tapgate
+rc=$?
+if [ "$rc" -eq 0 ]; then
+    exit 0
+fi
+exit 2

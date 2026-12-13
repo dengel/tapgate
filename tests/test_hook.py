@@ -275,7 +275,7 @@ def test_passthrough_subprocess_silent():
 
 def run_cli(raw):
     return subprocess.run(
-        [sys.executable, "-m", "tapgate"], input=raw, capture_output=True, text=True, timeout=30
+        [sys.executable, "-I", "-m", "tapgate"], input=raw, capture_output=True, text=True, timeout=30
     )
 
 
@@ -294,7 +294,7 @@ def test_subprocess_end_to_end():
 def test_closed_stdout_pipe_never_fails_open(raw):
     # `... | true`: reader exits immediately. Must be 0 or 2, never 120 etc.
     p = subprocess.run(
-        ["bash", "-c", f"{shlex.quote(sys.executable)} -m tapgate | true; echo ${{PIPESTATUS[0]}}"],
+        ["bash", "-c", f"{shlex.quote(sys.executable)} -I -m tapgate | true; echo ${{PIPESTATUS[0]}}"],
         input=raw, capture_output=True, text=True, timeout=30,
     )
     assert p.stdout.strip() in ("0", "2"), p.stdout
@@ -318,7 +318,7 @@ def test_termination_signals_deny(sig):
 
 def test_closed_fd2_exits_2():
     p = subprocess.run(
-        ["bash", "-c", f"{shlex.quote(sys.executable)} -m tapgate 2>&-"],
+        ["bash", "-c", f"{shlex.quote(sys.executable)} -I -m tapgate 2>&-"],
         input=json.dumps(event()), capture_output=True, text=True, timeout=30,
     )
     assert p.returncode == 2
@@ -338,7 +338,7 @@ def test_policy_import_failure_denies_in_process(monkeypatch):
 def test_policy_import_failure_denies_in_real_process():
     prog = "import sys; sys.modules['tapgate.policy'] = None; from tapgate import hook; hook.cli()"
     p = subprocess.run(
-        [sys.executable, "-c", prog], input=json.dumps(event()),
+        [sys.executable, "-I", "-c", prog], input=json.dumps(event()),
         capture_output=True, text=True, timeout=30,
     )
     assert p.returncode in (0, 2)

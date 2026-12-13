@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/ABSOLUTE/PATH/TO/tapgate/bin/tapgate-hook",
+            "timeout": 70,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}

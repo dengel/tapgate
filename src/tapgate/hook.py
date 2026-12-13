@@ -237,6 +237,16 @@ def policy_evaluate(event: dict[str, Any]) -> Decision:
 
 
 def cli() -> None:
+    # Isolated mode (python -I) keeps the current directory, which is the agent's
+    # project, off sys.path and ignores PYTHON* environment variables. Without it an
+    # agent could shadow `tapgate` or `fido2` with a file in its own working directory.
+    if not sys.flags.isolated:
+        try:
+            sys.stderr.write("tapgate: refusing to run as a hook without python -I (isolated mode); blocking\n")
+            sys.stderr.flush()
+        except BaseException:  # noqa: BLE001
+            pass
+        os._exit(2)
     code = main(evaluate=policy_evaluate)
     try:
         sys.stdout.flush()  # fd 1 is stderr by now; keeps stray prints as diagnostics

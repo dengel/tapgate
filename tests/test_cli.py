@@ -125,15 +125,15 @@ def test_help_exits_0(store):
 
 def test_python_dash_m_status_runs_without_hardware():
     # status never opens the key; TAPGATE_HOME is the empty test dir (conftest)
-    p = subprocess.run([sys.executable, "-m", "tapgate", "status"], capture_output=True, text=True, timeout=30)
+    p = subprocess.run([sys.executable, "-I", "-m", "tapgate", "status"], capture_output=True, text=True, timeout=30)
     assert p.returncode == 1 and "enrolled:   no" in p.stdout
 
 
 def test_python_dash_m_with_unknown_args_blocks_instead_of_passing_through():
-    p = subprocess.run([sys.executable, "-m", "tapgate", "--bogus"], input="{}", capture_output=True, text=True, timeout=30)
+    p = subprocess.run([sys.executable, "-I", "-m", "tapgate", "--bogus"], input="{}", capture_output=True, text=True, timeout=30)
     assert p.returncode == 2 and p.stdout == ""
 
 
 def test_no_args_is_still_the_hook():
-    p = subprocess.run([sys.executable, "-m", "tapgate"], input="garbage", capture_output=True, text=True, timeout=30)
+    p = subprocess.run([sys.executable, "-I", "-m", "tapgate"], input="garbage", capture_output=True, text=True, timeout=30)
     assert p.returncode == 0 and '"permissionDecision": "deny"' in p.stdout
