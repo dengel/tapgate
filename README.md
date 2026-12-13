@@ -15,6 +15,22 @@ Real enforcement needs the v2 broker: a separate process, running as a different
 
 Status: early development.
 
+## Known gaps
+
+The policy is text matching on the Bash command. That is **not sound against a same-user agent that is trying to get around it**: an obfuscated or indirect push can bypass it. Over-gating is accepted; under-gating is the bug, but it cannot be ruled out. Paths not covered:
+
+- git aliases outside the subcommand rule (any subcommand not on the non-transmitting allowlist is gated, but aliases defined in config and invoked from a script are not seen);
+- script files, `make` targets and anything else that pushes from inside another file;
+- interpreters (python, node, ruby, perl, ...) are gated only when the command text mentions git; a script file that does the push is not seen;
+- `gh api`, `gh repo sync` and other CLIs that push, and direct HTTPS calls to the forge API;
+- git hooks (a `commit` or `fetch` can trigger a hook that pushes), and config files edited directly rather than through `git config`: `git diff --ext-diff` and `git rebase -i` run programs named in config (`diff.external`, `sequence.editor`), and they are not gated;
+- cross-call state: if the Bash tool keeps shell state between calls, an `export GIT_*=`, alias or function defined in an earlier call that contains no git text changes what a later plain git command does (same class as the renamed-binary gap);
+- a renamed, copied or symlinked git binary that is later run without the text `git` appearing in the same command (for example `./g send-pack` after the link was made in an earlier call), and remote or unknown runners (`ssh`, `tmux`, `uv run`, `npx`, ...), which are gated only when the command text mentions git.
+
+`git config` writes are gated; only the explicit read forms (`--get`, `--get-all`, `--get-regexp`, `--list`/`-l`) pass. `git fetch/pull/clone` options that run commands or inject config (`--upload-pack`, `-u`, `--receive-pack`, `--exec`, `-c`, `--config`), unrecognised merge strategies, `bisect run`, and `GIT_*=` environment assignments alongside a git mention are gated.
+
+A `passthrough` outcome means tapgate stays out of the way. In auto, acceptEdits and bypass permission modes, or under a `Bash(*)` allow rule, passthrough runs **without any prompt**, so Claude Code's own prompt is not a defense here.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

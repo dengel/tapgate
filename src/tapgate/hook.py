@@ -229,8 +229,15 @@ def main(
                 pass
 
 
+def policy_evaluate(event: dict[str, Any]) -> Decision:
+    """Import the policy lazily so a failed import is a deny inside decide()."""
+    from tapgate import policy
+
+    return policy.evaluate(event)
+
+
 def cli() -> None:
-    code = main()
+    code = main(evaluate=policy_evaluate)
     try:
         sys.stdout.flush()  # fd 1 is stderr by now; keeps stray prints as diagnostics
         sys.stderr.flush()

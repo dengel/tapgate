@@ -269,13 +269,21 @@ def test_passthrough_subprocess_silent():
     assert p.returncode == 0 and p.stdout == ""
 
 
+def run_cli(raw):
+    return subprocess.run(
+        [sys.executable, "-m", "tapgate"], input=raw, capture_output=True, text=True, timeout=30
+    )
+
+
 def test_subprocess_end_to_end():
-    for raw in ["garbage", json.dumps(event())]:
-        p = subprocess.run(
-            [sys.executable, "-m", "tapgate"], input=raw, capture_output=True, text=True, timeout=30
-        )
+    # garbage, gated push, and unparseable-with-git all deny; ungated passes through silently
+    for raw in ["garbage", json.dumps(event(tool_input={"command": "git  push"})),
+                json.dumps(event(tool_input={"command": "git commit -m 'oops"}))]:
+        p = run_cli(raw)
         assert p.returncode == 0
         assert parsed(p.stdout)["permissionDecision"] == "deny"
+    p = run_cli(json.dumps(event()))  # `ls`
+    assert p.returncode == 0 and p.stdout == ""
 
 
 @pytest.mark.parametrize("raw", ["garbage", json.dumps(event())])
@@ -311,3 +319,23 @@ def test_closed_fd2_exits_2():
     )
     assert p.returncode == 2
     assert p.stdout == ""
+
+
+def test_policy_import_failure_denies_in_process(monkeypatch):
+    import tapgate
+
+    monkeypatch.delattr(tapgate, "policy", raising=False)
+    monkeypatch.setitem(sys.modules, "tapgate.policy", None)  # import raises ImportError
+    code, out = run(json.dumps(event()), evaluate=hook.policy_evaluate)
+    assert code == 0
+    assert parsed(out)["permissionDecision"] == "deny"
+
+
+def test_policy_import_failure_denies_in_real_process():
+    prog = "import sys; sys.modules['tapgate.policy'] = None; from tapgate import hook; hook.cli()"
+    p = subprocess.run(
+        [sys.executable, "-c", prog], input=json.dumps(event()),
+        capture_output=True, text=True, timeout=30,
+    )
+    assert p.returncode in (0, 2)
+    assert p.returncode == 2 or parsed(p.stdout)["permissionDecision"] == "deny"
