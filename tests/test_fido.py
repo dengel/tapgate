@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fido2.cose import ES256, ES384
 from fido2.webauthn import AuthenticatorData
 
-from softkey import AT, UP, UV, SoftKey
+from softkey import AT, BE, BS, UP, UV, SoftKey
 from tapgate import fido
 from tapgate.binding import bind
 from tapgate.fido import RP_ID, FidoError, Store, approve, enroll
@@ -88,6 +88,9 @@ def test_enroll_does_not_overwrite(store, key):
         lambda k: setattr(k, "attest_flags", AT),  # no UP
         lambda k: setattr(k, "attest_flags", UP),  # no attested credential data flag
         lambda k: setattr(k, "raise_exc", OSError("no device")),
+        lambda k: setattr(k, "attest_flags", UP | AT | BE),  # backup eligible: synced passkey
+        lambda k: setattr(k, "attest_flags", UP | AT | BS),
+        lambda k: setattr(k, "attest_flags", UP | AT | BE | BS),
     ],
 )
 def test_enroll_bad_responses_fail_and_store_nothing(store, setup):

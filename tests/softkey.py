@@ -12,6 +12,8 @@ from fido2.webauthn import AttestedCredentialData, AuthenticatorData
 UP = AuthenticatorData.FLAG.UP
 AT = AuthenticatorData.FLAG.AT
 UV = AuthenticatorData.FLAG.UV
+BE = AuthenticatorData.FLAG.BE
+BS = AuthenticatorData.FLAG.BS
 
 
 class SoftKey:

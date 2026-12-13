@@ -40,6 +40,7 @@ RP_ID = "tapgate.local"
 RP_ID_HASH = hashlib.sha256(RP_ID.encode()).digest()
 UP = AuthenticatorData.FLAG.UP
 AT = AuthenticatorData.FLAG.AT
+BACKUP_FLAGS = AuthenticatorData.FLAG.BE | AuthenticatorData.FLAG.BS
 MAX_COUNTER = 2**32 - 1
 CANCEL_GRACE_SECONDS = 2.0
 
@@ -275,6 +276,8 @@ def enroll(auth: Authenticator, store: Store, overwrite: bool = False) -> Creden
             raise FidoError("enrollment rpIdHash mismatch")
         if not (ad.flags & UP) or not (ad.flags & AT) or cd is None:
             raise FidoError("enrollment response lacks user presence or credential data")
+        if ad.flags & BACKUP_FLAGS:
+            raise FidoError("credential is backup-eligible or backed up (not device-bound)")
         if type(cd.public_key) is not ES256 or not cd.credential_id:
             raise FidoError("enrolled credential is not ES256")
         cred = Credential(bytes(cd.credential_id), cd.public_key)
