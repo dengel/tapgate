@@ -23,10 +23,11 @@ import fcntl
 import hashlib
 import json
 import os
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Protocol
+from typing import Any, Callable, Iterator, Protocol
 
 from fido2 import cbor
 from fido2.cose import ES256, CoseKey
@@ -40,6 +41,7 @@ RP_ID_HASH = hashlib.sha256(RP_ID.encode()).digest()
 UP = AuthenticatorData.FLAG.UP
 AT = AuthenticatorData.FLAG.AT
 MAX_COUNTER = 2**32 - 1
+CANCEL_GRACE_SECONDS = 2.0
 
 
 class FidoError(Exception):
@@ -214,6 +216,39 @@ def open_authenticator() -> Authenticator:
         raise FidoError(f"cannot open security key ({type(exc).__name__})") from exc
 
 
+# ---------------------------------------------------------------- cancellation
+
+def _run_cancellable(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run a blocking authenticator call so a timeout/SIGTERM can cancel it.
+
+    The call runs in a worker thread with an Event. If the main thread is
+    interrupted (HookTimeout, HookTerminated, anything else), the Event is set so
+    fido2 sends CTAPHID_CANCEL and the key stops blinking, then the exception is
+    re-raised. Without this, unwinding the main thread would abandon the request.
+    """
+    event = threading.Event()
+    box: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            box["result"] = fn(*args, event=event, **kwargs)
+        except BaseException as exc:  # noqa: BLE001 - handed back to the caller
+            box["error"] = exc
+
+    worker = threading.Thread(target=target, daemon=True)
+    worker.start()
+    try:
+        while worker.is_alive():
+            worker.join(0.1)  # short joins so signal handlers run promptly
+    except BaseException:
+        event.set()
+        worker.join(CANCEL_GRACE_SECONDS)
+        raise
+    if "error" in box:
+        raise box["error"]
+    return box["result"]
+
+
 # ---------------------------------------------------------------- enroll
 
 def enroll(auth: Authenticator, store: Store, overwrite: bool = False) -> Credential:
@@ -222,7 +257,8 @@ def enroll(auth: Authenticator, store: Store, overwrite: bool = False) -> Creden
         if not overwrite and store.credential_path.exists():
             raise FidoError("a credential is already enrolled")
         try:
-            resp = auth.make_credential(
+            resp = _run_cancellable(
+                auth.make_credential,
                 os.urandom(32),
                 {"id": RP_ID, "name": "tapgate"},
                 {"id": os.urandom(16), "name": "tapgate", "displayName": "tapgate"},
@@ -262,7 +298,8 @@ def approve(auth: Authenticator, binding: Binding, store: Store) -> Approval:
         cred = store.load_credential()
         last = store.load_counter()
         try:
-            resp = auth.get_assertion(
+            resp = _run_cancellable(
+                auth.get_assertion,
                 RP_ID,
                 binding.challenge,
                 allow_list=[{"type": "public-key", "id": cred.credential_id}],

@@ -1,7 +1,10 @@
+import contextlib
 import hashlib
 import json
 import os
+import signal
 import stat
+import threading
 
 import pytest
 from cryptography.hazmat.primitives import hashes
@@ -13,7 +16,7 @@ from softkey import AT, UP, UV, SoftKey
 from tapgate import fido
 from tapgate.binding import bind
 from tapgate.fido import RP_ID, FidoError, Store, approve, enroll
-from tapgate.hook import HookTimeout
+from tapgate.hook import HookTerminated, HookTimeout
 
 EVENT = {
     "tool_name": "Bash",
@@ -282,3 +285,63 @@ def test_open_authenticator_requires_exactly_one_device(monkeypatch):
     monkeypatch.setattr(CtapHidDevice, "list_devices", classmethod(lambda cls: iter([object(), object()])))
     with pytest.raises(FidoError):
         fido.open_authenticator()
+
+
+# ------------------------------------------------------------ cancellation
+
+@contextlib.contextmanager
+def alarm_raises(exc_type, seconds=0.2):
+    """Deliver SIGALRM that raises exc_type in the main thread, as the hook does."""
+    def handler(signum, frame):
+        raise exc_type()
+
+    old = signal.signal(signal.SIGALRM, handler)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def test_event_is_passed_to_get_assertion_and_make_credential(store, key):
+    enroll(key, store)
+    approve(key, binding(), store)
+    assert all(isinstance(e, threading.Event) for e in key.seen_events) and len(key.seen_events) == 2
+    assert not any(e.is_set() for e in key.seen_events)  # normal runs never cancel
+
+
+@pytest.mark.parametrize("exc_type", [HookTimeout, HookTerminated])
+def test_interrupt_during_approve_cancels_the_request(store, enrolled, exc_type):
+    enrolled.block_until_cancelled = True
+    with alarm_raises(exc_type):
+        with pytest.raises(exc_type):
+            approve(enrolled, binding(), store)
+    assert enrolled.cancelled  # the event was set, so fido2 would send CTAPHID_CANCEL
+    assert enrolled.seen_events[-1].is_set()
+    assert store.load_counter() == 5  # nothing persisted
+
+
+@pytest.mark.parametrize("exc_type", [HookTimeout, HookTerminated])
+def test_interrupt_during_enroll_cancels_and_stores_nothing(store, exc_type):
+    k = SoftKey()
+    k.block_until_cancelled = True
+    with alarm_raises(exc_type):
+        with pytest.raises(exc_type):
+            enroll(k, store)
+    assert k.cancelled and not store.credential_path.exists()
+
+
+def test_lock_is_released_after_cancel(store, enrolled):
+    enrolled.block_until_cancelled = True
+    with alarm_raises(HookTimeout):
+        with pytest.raises(HookTimeout):
+            approve(enrolled, binding(), store)
+    enrolled.block_until_cancelled = False
+    assert approve(enrolled, binding(tool_use_id="again"), store).counter == 6
+
+
+def test_worker_exception_surfaces_as_fido_error(store, enrolled):
+    enrolled.raise_exc = OSError("unplugged")
+    with pytest.raises(FidoError):
+        approve(enrolled, binding(), store)

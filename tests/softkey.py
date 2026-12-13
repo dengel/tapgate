@@ -28,12 +28,25 @@ class SoftKey:
         self.returned_id = None  # credential id to report in the assertion
         self.omit_credential = False
         self.raise_exc = None
+        self.block_until_cancelled = False  # wait on `event` like a key waiting for a tap
+        self.cancelled = False
+        self.seen_events = []
         self.junk_signature = False
         self.attest_flags = UP | AT
         self.attest_rp_id = None
 
+    def _maybe_block(self, kw):
+        event = kw.get("event")
+        self.seen_events.append(event)
+        if self.block_until_cancelled:
+            if event is not None and event.wait(10):
+                self.cancelled = True
+                raise RuntimeError("cancelled by host")
+            raise RuntimeError("never cancelled")
+
     def make_credential(self, client_data_hash, rp, user, key_params, *a, **kw):
         self.calls.append(("make", rp, user, key_params, kw))
+        self._maybe_block(kw)
         if self.raise_exc:
             raise self.raise_exc
         priv = ec.generate_private_key(ec.SECP256R1())
@@ -47,6 +60,7 @@ class SoftKey:
 
     def get_assertion(self, rp_id, client_data_hash, allow_list=None, *a, **kw):
         self.calls.append(("get", rp_id, client_data_hash, allow_list, kw))
+        self._maybe_block(kw)
         if self.raise_exc:
             raise self.raise_exc
         cid = allow_list[0]["id"]

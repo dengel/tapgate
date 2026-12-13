@@ -128,3 +128,13 @@ def test_wire_replay_denied(wire):
     soft.counter_override = 10
     with pytest.raises(FidoError):
         approve(ctap, bind(EVENT), store)
+
+
+def test_event_reaches_the_device_call(wire):
+    import threading
+
+    ctap, dev, soft, store = wire
+    enroll(ctap, store)
+    approve(ctap, bind(EVENT), store)
+    # getInfo (no event), makeCredential and getAssertion each carry a cancel event
+    assert isinstance(dev.events[-1], threading.Event) and isinstance(dev.events[-2], threading.Event)
