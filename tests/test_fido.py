@@ -1,0 +1,284 @@
+import hashlib
+import json
+import os
+import stat
+
+import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from fido2.cose import ES256, ES384
+from fido2.webauthn import AuthenticatorData
+
+from softkey import AT, UP, UV, SoftKey
+from tapgate import fido
+from tapgate.binding import bind
+from tapgate.fido import RP_ID, FidoError, Store, approve, enroll
+from tapgate.hook import HookTimeout
+
+EVENT = {
+    "tool_name": "Bash",
+    "tool_input": {"command": "git push"},
+    "tool_use_id": "toolu_01",
+    "session_id": "s1",
+    "cwd": "/p",
+}
+
+
+@pytest.fixture
+def store(tmp_path):
+    return Store(tmp_path / "tapgate")
+
+
+@pytest.fixture
+def key():
+    return SoftKey(counter=5)
+
+
+@pytest.fixture
+def enrolled(store, key):
+    enroll(key, store)
+    return key
+
+
+def binding(**over):
+    return bind({**EVENT, **over})
+
+
+# ------------------------------------------------------------ enroll
+
+def test_rp_id_is_not_a_real_domain():
+    assert RP_ID == "tapgate.local"
+
+
+def test_enroll_stores_credential_and_baseline_counter(store, key):
+    cred = enroll(key, store)
+    again = store.load_credential()
+    assert again.credential_id == cred.credential_id and again.public_key == cred.public_key
+    assert store.load_counter() == 5
+    kind, rp, user, key_params, kw = key.calls[0]
+    assert rp["id"] == RP_ID
+    assert key_params == [{"type": "public-key", "alg": -7}]
+    assert kw["options"] == {"rk": False}  # non-resident
+
+
+def test_enroll_files_are_private(store, key):
+    enroll(key, store)
+    assert stat.S_IMODE(os.stat(store.root).st_mode) == 0o700
+    for p in (store.credential_path, store.state_path):
+        assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
+
+
+def test_enroll_does_not_overwrite(store, key):
+    enroll(key, store)
+    before = store.credential_path.read_text()
+    with pytest.raises(FidoError):
+        enroll(SoftKey(), store)
+    assert store.credential_path.read_text() == before
+    enroll(SoftKey(), store, overwrite=True)  # explicit only
+    assert store.credential_path.read_text() != before
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        lambda k: setattr(k, "attest_rp_id", "evil.example"),
+        lambda k: setattr(k, "attest_flags", AT),  # no UP
+        lambda k: setattr(k, "attest_flags", UP),  # no attested credential data flag
+        lambda k: setattr(k, "raise_exc", OSError("no device")),
+    ],
+)
+def test_enroll_bad_responses_fail_and_store_nothing(store, setup):
+    k = SoftKey()
+    setup(k)
+    with pytest.raises(FidoError):
+        enroll(k, store)
+    assert not store.credential_path.exists()
+
+
+# ------------------------------------------------------------ approve: happy path
+
+def test_approve_happy_path(store, enrolled):
+    b = binding()
+    a = approve(enrolled, b, store)
+    assert a.counter == 6 and store.load_counter() == 6
+    assert a.challenge == b.challenge.hex()
+    # assertion was requested with the challenge as clientDataHash, our rpId, and only our credential
+    _, rp, cdh, allow, kw = enrolled.calls[-1]
+    assert rp == RP_ID and cdh == b.challenge
+    assert allow == [{"type": "public-key", "id": store.load_credential().credential_id}]
+
+
+def test_signature_verifies_over_authdata_and_challenge(store, enrolled):
+    b = binding()
+    captured = {}
+    orig = enrolled.get_assertion
+
+    def spy(*a, **kw):
+        r = orig(*a, **kw)
+        captured["r"] = r
+        return r
+
+    enrolled.get_assertion = spy
+    approve(enrolled, b, store)
+    r = captured["r"]
+    pub = store.load_credential().public_key
+    # independent check, straight from the stored COSE key
+    pub.verify(bytes(r.auth_data) + b.challenge, r.signature)
+    with pytest.raises(Exception):
+        pub.verify(bytes(r.auth_data) + hashlib.sha256(b"other").digest(), r.signature)
+
+
+def test_counter_increases_across_approvals(store, enrolled):
+    assert [approve(enrolled, binding(tool_use_id=f"t{i}"), store).counter for i in range(3)] == [6, 7, 8]
+
+
+def test_audit_log_written_but_not_trusted(store, enrolled):
+    b = binding()
+    approve(enrolled, b, store)
+    line = json.loads(store.log_path.read_text().splitlines()[0])
+    assert line["challenge"] == b.challenge.hex() and "git push" in line["action"]
+    assert stat.S_IMODE(os.stat(store.log_path).st_mode) == 0o600
+    # Nothing in approve() reads the log: wipe it, nothing changes
+    store.log_path.write_text("garbage")
+    approve(enrolled, binding(tool_use_id="t2"), store)
+
+
+# ------------------------------------------------------------ approve: denials
+
+def deny(store, key, **setup):
+    for k, v in setup.items():
+        setattr(key, k, v)
+    before = store.load_counter()
+    with pytest.raises(FidoError):
+        approve(key, binding(), store)
+    return before
+
+
+def test_wrong_key_denies(store, enrolled):
+    other = ec.generate_private_key(ec.SECP256R1())
+    before = deny(store, enrolled, sign_with=other)
+    assert store.load_counter() == before  # a failed attempt does not move the counter
+
+
+def test_signature_over_different_challenge_denies(store, enrolled):
+    deny(store, enrolled, hash_override=hashlib.sha256(b"a different action").digest())
+
+
+def test_junk_signature_denies(store, enrolled):
+    deny(store, enrolled, junk_signature=True)
+
+
+def test_wrong_rp_id_denies(store, enrolled):
+    deny(store, enrolled, rp_id="evil.example")
+
+
+def test_missing_user_presence_denies(store, enrolled):
+    deny(store, enrolled, flags=AuthenticatorData.FLAG(0))
+    # UV without UP is still no presence
+    enrolled.flags = UV
+    with pytest.raises(FidoError):
+        approve(enrolled, binding(), store)
+
+
+def test_replayed_counter_denies(store, enrolled):
+    approve(enrolled, binding(), store)  # counter 6
+    deny(store, enrolled, counter_override=6)  # same value
+    enrolled.counter_override = 3  # went backwards
+    with pytest.raises(FidoError):
+        approve(enrolled, binding(), store)
+    assert store.load_counter() == 6
+
+
+def test_counter_equal_to_baseline_denies(store, enrolled):
+    deny(store, enrolled, counter_override=5)
+
+
+def test_zero_counter_authenticator_denies(store):
+    k = SoftKey(counter=0)
+    enroll(k, store)
+    deny(store, k, counter_override=0)
+
+
+def test_different_credential_id_denies(store, enrolled):
+    deny(store, enrolled, returned_id=os.urandom(32))
+
+
+def test_omitted_credential_denies(store, enrolled):
+    # python-fido2 requires the field; a response without it fails closed
+    deny(store, enrolled, omit_credential=True)
+
+
+def test_authenticator_error_denies(store, enrolled):
+    deny(store, enrolled, raise_exc=OSError("unplugged"))
+
+
+def test_timeout_propagates_for_hook_to_deny(store, enrolled):
+    enrolled.raise_exc = HookTimeout()
+    with pytest.raises(HookTimeout):
+        approve(enrolled, binding(), store)
+
+
+def test_not_enrolled_denies(store):
+    with pytest.raises(FidoError):
+        approve(SoftKey(), binding(), store)
+
+
+@pytest.mark.parametrize("content", ["", "not json", "[]", "{}", '{"sign_count": "7"}',
+                                      '{"sign_count": -1}', '{"sign_count": 1.5}',
+                                      '{"sign_count": true}', '{"sign_count": 4294967296}'])
+def test_corrupt_state_denies(store, enrolled, content):
+    store.state_path.write_text(content)
+    with pytest.raises(FidoError):
+        approve(enrolled, binding(), store)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda d: d.update(rp_id="evil.example"),
+    lambda d: d.update(credential_id=""),
+    lambda d: d.update(credential_id="zz"),
+    lambda d: d.update(public_key="00"),
+    lambda d: d.pop("public_key"),
+    lambda d: d.update(public_key="a0"),
+    lambda d: d.update(public_key=fido.cbor.encode(dict(ES384.from_cryptography_key(
+        ec.generate_private_key(ec.SECP384R1()).public_key()))).hex()),
+])
+def test_corrupt_credential_denies(store, enrolled, mutate):
+    d = json.loads(store.credential_path.read_text())
+    mutate(d)
+    store.credential_path.write_text(json.dumps(d))
+    with pytest.raises(FidoError):
+        approve(enrolled, binding(), store)
+
+
+def test_swapping_in_attacker_public_key_needs_their_signature(store, enrolled):
+    # Even if the stored key were replaced, an assertion from the real key no longer verifies.
+    attacker = ec.generate_private_key(ec.SECP256R1())
+    cred = store.load_credential()
+    d = json.loads(store.credential_path.read_text())
+    d["public_key"] = fido.cbor.encode(dict(ES256.from_cryptography_key(attacker.public_key()))).hex()
+    store.credential_path.write_text(json.dumps(d))
+    with pytest.raises(FidoError):
+        approve(enrolled, binding(), store)
+    assert cred  # silence unused
+
+
+def test_signature_for_one_binding_does_not_approve_another(store, enrolled):
+    # An assertion obtained for action A (e.g. read back from a log) is not an approval for B:
+    # approve() always requests a fresh assertion over the new in-memory challenge.
+    a, b = binding(tool_use_id="A"), binding(tool_use_id="B")
+    approve(enrolled, a, store)
+    stale = enrolled.get_assertion  # a device that keeps answering for A
+    enrolled.get_assertion = lambda rp, cdh, allow_list=None, **kw: stale(rp, a.challenge, allow_list)
+    with pytest.raises(FidoError):
+        approve(enrolled, b, store)
+
+
+def test_open_authenticator_requires_exactly_one_device(monkeypatch):
+    from fido2.hid import CtapHidDevice
+
+    monkeypatch.setattr(CtapHidDevice, "list_devices", classmethod(lambda cls: iter([])))
+    with pytest.raises(FidoError):
+        fido.open_authenticator()
+    monkeypatch.setattr(CtapHidDevice, "list_devices", classmethod(lambda cls: iter([object(), object()])))
+    with pytest.raises(FidoError):
+        fido.open_authenticator()
