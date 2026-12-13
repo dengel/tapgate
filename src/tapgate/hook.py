@@ -30,7 +30,7 @@ from typing import Any, Callable
 SELF_TIMEOUT_SECONDS = 55
 MAX_INPUT_BYTES = 1024 * 1024
 
-REQUIRED_STR_FIELDS = ("session_id", "cwd", "tool_name")
+REQUIRED_STR_FIELDS = ("session_id", "cwd", "tool_name", "tool_use_id")
 OUTCOMES = ("allow", "deny", "passthrough")
 
 

@@ -17,6 +17,7 @@ def event(**over):
         "session_id": "s1",
         "cwd": "/tmp",
         "tool_name": "Bash",
+        "tool_use_id": "toolu_01",
         "tool_input": {"command": "ls"},
     }
     base.update(over)
@@ -59,6 +60,9 @@ def test_decision_json_shape():
         json.dumps(event(tool_name=None)),
         json.dumps(event(tool_name="")),
         json.dumps(event(session_id=1)),
+        json.dumps(event(tool_use_id=None)),
+        json.dumps(event(tool_use_id="")),
+        json.dumps(event(tool_use_id=5)),
         json.dumps(event(cwd=None)),
         json.dumps(event(tool_input="ls")),
         json.dumps(event(tool_input=None)),
@@ -70,7 +74,7 @@ def test_malformed_input_denies(raw):
 
 
 def test_missing_keys_deny():
-    for key in ("session_id", "cwd", "tool_name", "tool_input", "hook_event_name"):
+    for key in ("session_id", "cwd", "tool_name", "tool_use_id", "tool_input", "hook_event_name"):
         e = event()
         del e[key]
         assert not decide(json.dumps(e), evaluate=lambda e: allow("x")).is_allow
