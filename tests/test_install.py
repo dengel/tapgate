@@ -26,7 +26,18 @@ here=$(cd "$(dirname "$0")/.." && pwd -P)
 case "$*" in
   "-m pip install"*)
     echo "pip $*" >> "$FAKE_LOG"
-    [ -z "$FAKE_PIP_FAIL" ] || exit 1
+    # the stub pip asserts the flags that keep the install hash-checked
+    has() { case " $* " in *" $WANT "*) return 0 ;; esac; return 1; }
+    case " $* " in
+      *" -r "*)
+        phase=lock
+        for WANT in --require-hashes --no-deps; do has "$@" || { echo "BAD FLAGS lock: missing $WANT" >> "$FAKE_LOG"; exit 7; }; done ;;
+      *)
+        phase=pkg
+        for WANT in --no-deps --no-build-isolation; do has "$@" || { echo "BAD FLAGS pkg: missing $WANT" >> "$FAKE_LOG"; exit 7; }; done
+        for WANT in -e --editable; do has "$@" && { echo "BAD FLAGS pkg: editable" >> "$FAKE_LOG"; exit 7; }; done ;;
+    esac
+    case "$FAKE_PIP_FAIL" in 1) exit 1 ;; "$phase") exit 1 ;; esac
     exit 0 ;;
   "-I -c"*)
     if [ -n "$FAKE_IMPORT_FROM" ]; then echo "$FAKE_IMPORT_FROM"; else echo "$here/lib/tapgate/__init__.py"; fi
@@ -67,10 +78,15 @@ def test_installs_non_editable_and_copies_the_launcher(rig):
     assert p.returncode == 0, p.stderr
     lines = log.read_text().splitlines()
     assert lines[0] == f"venv 1 {prefix}/venv"  # --clear: a clean venv every time
+    assert not [l for l in lines if l.startswith("BAD FLAGS")], lines
     pip = [l for l in lines if l.startswith("pip ")]
-    assert len(pip) == 1
-    assert f" {REPO}" in pip[0] and pip[0].endswith(str(REPO))  # installs the repo checkout
-    assert " -e" not in pip[0] and "--editable" not in pip[0]  # never editable
+    assert len(pip) == 2  # first the hash-checked dependencies, then the package itself
+    assert "--require-hashes" in pip[0] and "--no-deps" in pip[0]
+    assert pip[0].endswith(f"-r {REPO}/requirements.lock")
+    assert "--no-deps" in pip[1] and "--no-build-isolation" in pip[1]
+    assert pip[1].endswith(str(REPO))  # installs the repo checkout, non-editable
+    assert " -e" not in pip[1] and "--editable" not in pip[1]
+    assert "--require-hashes" not in pip[1]  # the package has no hash; its deps were checked above
     launcher = prefix / "bin" / "tapgate-hook"
     assert launcher.read_bytes() == (REPO / "bin" / "tapgate-hook").read_bytes()
     assert stat.S_IMODE(os.stat(launcher).st_mode) == 0o755
@@ -94,6 +110,9 @@ def test_install_is_idempotent_and_reinstall_updates_the_launcher(rig):
 def test_pip_failure_fails_the_install_and_leaves_no_new_launcher(rig):
     prefix, log, env = rig
     p = run(env, FAKE_PIP_FAIL="1")
+    assert p.returncode != 0 and "locked dependencies failed" in p.stderr
+    assert not (prefix / "bin" / "tapgate-hook").exists()
+    p = run(env, FAKE_PIP_FAIL="pkg")  # the dependencies install, the package build fails
     assert p.returncode != 0 and "pip install failed" in p.stderr
     assert not (prefix / "bin" / "tapgate-hook").exists()
 
@@ -182,7 +201,7 @@ def checkout(tmp_path, rig):
     root = tmp_path / "checkout"
     (root / "scripts").mkdir(parents=True)
     (root / "bin").mkdir()
-    for rel in ("pyproject.toml", "bin/tapgate-hook", "scripts/install.sh"):
+    for rel in ("pyproject.toml", "requirements.lock", "bin/tapgate-hook", "scripts/install.sh"):
         (root / rel).write_bytes((REPO / rel).read_bytes())
         (root / rel).chmod(os.stat(REPO / rel).st_mode)
     git(root, "init", "-q")
@@ -277,7 +296,7 @@ def test_not_a_git_checkout_is_refused_then_overridable(tmp_path, rig):
     root = tmp_path / "plain"
     (root / "scripts").mkdir(parents=True)
     (root / "bin").mkdir()
-    for rel in ("pyproject.toml", "bin/tapgate-hook", "scripts/install.sh"):
+    for rel in ("pyproject.toml", "requirements.lock", "bin/tapgate-hook", "scripts/install.sh"):
         (root / rel).write_bytes((REPO / rel).read_bytes())
         (root / rel).chmod(os.stat(REPO / rel).st_mode)
     p = run_from(root, env)
@@ -293,7 +312,7 @@ def test_a_subdirectory_of_some_other_repo_is_not_a_verified_checkout(checkout, 
     inner = root / "vendor" / "tapgate"
     (inner / "scripts").mkdir(parents=True)
     (inner / "bin").mkdir()
-    for rel in ("pyproject.toml", "bin/tapgate-hook", "scripts/install.sh"):
+    for rel in ("pyproject.toml", "requirements.lock", "bin/tapgate-hook", "scripts/install.sh"):
         (inner / rel).write_bytes((REPO / rel).read_bytes())
         (inner / rel).chmod(os.stat(REPO / rel).st_mode)
     git(root, "add", "-A")
@@ -306,7 +325,7 @@ def test_git_missing_is_refused_then_overridable(checkout, tmp_path):
     root, prefix, log, env = checkout
     tools = tmp_path / "tools"
     tools.mkdir()
-    for name in ("dirname", "mkdir", "chmod", "cp", "mv", "rm", "head", "cat", "readlink"):
+    for name in ("dirname", "mkdir", "chmod", "cp", "mv", "rm", "head", "cat", "readlink", "grep"):
         found = subprocess.run(["sh", "-c", f"command -v {name}"], capture_output=True, text=True).stdout.strip()
         if found:
             (tools / name).symlink_to(found)

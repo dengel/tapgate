@@ -1,0 +1,6 @@
+# Inputs for requirements.lock (see "Regenerating the lock" in README.md).
+# Keep the first line in step with `dependencies` in pyproject.toml.
+fido2>=2.0,<3
+# Build backend for the non-editable install (scripts/install.sh uses
+# --no-build-isolation so that it comes from the hash-checked lock).
+setuptools>=77

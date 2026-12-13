@@ -29,7 +29,7 @@ Requires macOS and Python 3.11+. These are your steps; nothing here edits your C
    scripts/install.sh
    ```
 
-   It creates `~/.local/share/tapgate/venv`, installs this repository into it with a plain (non-editable) `pip install .`, and copies `bin/tapgate-hook` to `~/.local/share/tapgate/bin/tapgate-hook`. Re-run it to update; to change the location set `TAPGATE_PREFIX`, and to pick the interpreter set `TAPGATE_INSTALL_PYTHON` (the default is the one the repo's `.venv` uses, else `python3`). Dependencies are installed unpinned for now; a hash-pinned lockfile is planned before v1.
+   It creates `~/.local/share/tapgate/venv`, installs the dependencies from `requirements.lock` (exact versions, sha256 hashes, `pip install --require-hashes --no-deps -r requirements.lock`), then installs this repository with a non-editable `pip install --no-deps --no-build-isolation .`, and copies `bin/tapgate-hook` to `~/.local/share/tapgate/bin/tapgate-hook`. Re-run it to update; to change the location set `TAPGATE_PREFIX`, and to pick the interpreter set `TAPGATE_INSTALL_PYTHON` (the default is the one the repo's `.venv` uses, else `python3`). If `requirements.lock` is missing or has no hashes the installer refuses; it never falls back to an unpinned install. `--no-build-isolation` is deliberate: with build isolation pip would fetch the build backend (`setuptools`) outside the hash check, so `setuptools` is pinned in the lock instead and is used from there (it stays in the venv; it is hash-checked like the rest).
 
    Install from a **clean, reviewed commit**. The installer copies the working tree, so it refuses to run if `git status` shows any uncommitted or untracked change, or if the directory is not a git checkout (override only with `TAPGATE_ALLOW_DIRTY=1`, which records `(dirty)` or `unknown`). The installed commit is printed and written to `~/.local/share/tapgate/INSTALLED_FROM`.
 
@@ -81,6 +81,18 @@ Requires macOS and Python 3.11+. These are your steps; nothing here edits your C
 When a gated command (first target: `git push`) is about to run, tapgate shows a dialog with the tool, directory, a short session id, a short fingerprint of the challenge, and the full command (control and bidi characters are shown as escapes). Everything the key signs is shown: the command, then every other `tool_input` field as an escaped `key: value` line (so `dangerouslyDisableSandbox`, `timeout`, `run_in_background` and the rest are visible), a **WARNING: runs OUTSIDE the sandbox** line when the sandbox is disabled, and the agent's `description` labelled as unverified. Only one approval is in flight at a time; a second request waits for the first. Only the button **Tap key to approve** goes on to the key; **Deny** (the default button), closing the dialog, or a timeout denies without touching the key. Commands whose escaped text is longer than 1500 characters are denied rather than shown truncated, so a gated command with a long heredoc commit message is denied; shorten it or use a file (`git commit -F`).
 
 A tap is user presence only. The key signs a hash and shows nothing. **Only tap when you clicked approve yourself and read the command in the dialog.** The physical tap is the factor; the dialog is the display.
+
+## Regenerating the lock
+
+`requirements.lock` pins every dependency of the installed hook (`fido2`, `cryptography`, `cffi`, `pycparser`) and the build backend (`setuptools`) to an exact version with the sha256 of every published file. It is generated from `requirements.in` with pip-tools in a throwaway virtual environment, so no tool is added to the project's dependencies:
+
+```sh
+python3 -m venv /tmp/piptools && /tmp/piptools/bin/pip install pip-tools
+/tmp/piptools/bin/pip-compile --generate-hashes --allow-unsafe --strip-extras \\
+    --output-file=requirements.lock requirements.in
+```
+
+Keep the first line of `requirements.in` in step with `dependencies` in `pyproject.toml` (a test checks this). Review the diff of `requirements.lock` like code: new or changed packages and hashes are what the hook will run. To upgrade a single package use `pip-compile --upgrade-package NAME ...`. The installer uses the lock with `--require-hashes --no-deps`, then builds the package with `--no-deps --no-build-isolation`; any file whose hash does not match makes pip abort and the install fails.
 
 ## Known gaps
 

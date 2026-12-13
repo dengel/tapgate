@@ -17,8 +17,12 @@
 #   TAPGATE_INSTALL_PYTHON  interpreter used to create the venv (default: the one the
 #                           repo's .venv uses, else python3)
 #
-# NOTE: dependencies (fido2, cryptography) are installed unpinned for now; a
-# hash-pinned lockfile is planned before v1.
+# Dependencies come from requirements.lock only: exact versions with sha256 hashes,
+# installed with --require-hashes --no-deps. The package itself is then built with
+# --no-build-isolation, so its build backend (setuptools) is also the hash-checked
+# one from the lock; with build isolation pip would fetch an unpinned setuptools
+# outside the hash check. A missing lock is a refusal, never an unpinned install.
+# Regenerate the lock as described in README.md.
 
 set -eu
 
@@ -29,6 +33,11 @@ die() {
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P) || die "cannot resolve the repository directory"
 [ -f "$repo/pyproject.toml" ] && [ -f "$repo/bin/tapgate-hook" ] || die "not a tapgate checkout: $repo"
+
+# Refuse early, before anything is created: no lock means no hash-checked install.
+lock=$repo/requirements.lock
+[ -f "$lock" ] || die "requirements.lock is missing; refusing to install unpinned dependencies (see README.md, \"Regenerating the lock\")"
+grep -q -- '--hash=sha256:' "$lock" || die "requirements.lock contains no hashes; refusing to install"
 
 # --- provenance: what exactly are we about to freeze? ---
 allow_dirty=${TAPGATE_ALLOW_DIRTY:-0}
@@ -89,8 +98,13 @@ chmod 700 "$dest"
 printf 'Creating %s/venv with %s\n' "$dest" "$base"
 "$base" -m venv --clear "$dest/venv" || die "venv creation failed"
 
-printf 'Installing %s (non-editable)\n' "$repo"
-"$dest/venv/bin/python" -m pip install --quiet --no-cache-dir "$repo" || die "pip install failed"
+printf 'Installing pinned dependencies from requirements.lock (hashes required)\n'
+"$dest/venv/bin/python" -m pip install --quiet --no-cache-dir --require-hashes --no-deps \
+    -r "$lock" || die "pip install of the locked dependencies failed"
+
+printf 'Installing %s (non-editable, no dependency resolution)\n' "$repo"
+"$dest/venv/bin/python" -m pip install --quiet --no-cache-dir --no-deps --no-build-isolation \
+    "$repo" || die "pip install failed"
 
 # The installed package must live in the venv, not point back at the checkout.
 loc=$("$dest/venv/bin/python" -I -c 'import tapgate; print(tapgate.__file__)') || die "installed package does not import"
