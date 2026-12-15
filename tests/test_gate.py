@@ -1,7 +1,11 @@
 import json
+import os
+import signal
+import time
 
 import pytest
 
+from fido2.cose import ES256
 from fido2.webauthn import AuthenticatorData
 
 from softkey import SoftKey
@@ -150,12 +154,12 @@ def test_interrupts_propagate_so_decide_denies(rig, exc):
 
 # ---- through policy.evaluate and hook.main ----
 
-def run_hook(rig, event):
+def run_hook(rig, event, **kw):
     import io
 
     evaluate = lambda e: policy.evaluate(e, gate=rig.gate())
     out = io.StringIO()
-    code = hook.main(io.StringIO(json.dumps(event)), out, evaluate=evaluate)
+    code = hook.main(io.StringIO(json.dumps(event)), out, evaluate=evaluate, **kw)
     return code, out.getvalue()
 
 
@@ -217,6 +221,65 @@ def test_ordinary_audit_write_failure_is_best_effort(rig):
     _, out = run_hook(rig, EVENT)
     assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "allow"
     assert rig.store.load_counter() == 6
+
+
+@pytest.fixture
+def restore_signals():
+    """hook.main installs real handlers and leaves them; put pytest's back."""
+    saved = {n: signal.getsignal(n) for n in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM)}
+    yield
+    signal.alarm(0)
+    for n, handler in saved.items():
+        signal.signal(n, handler)
+
+
+def _sigterm_self():
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(0.5)  # the handler raises here at the latest
+
+
+@pytest.mark.parametrize("interrupt,timeout,reason", [
+    (_sigterm_self, hook.SELF_TIMEOUT_SECONDS, "terminated by signal"),
+    (lambda: time.sleep(5), 1, "timed out"),  # main's own SIGALRM fires during the wait
+], ids=["sigterm", "alarm"])
+def test_real_signal_during_audit_denies(rig, monkeypatch, restore_signals, interrupt, timeout, reason):
+    reached = []
+
+    def slow_redact(value):
+        reached.append(True)
+        interrupt()
+        return value  # only if nothing interrupted: the call would then be allowed
+
+    monkeypatch.setattr(fido, "_redact_value", slow_redact)
+    _, out = run_hook(rig, EVENT, timeout=timeout)
+    d = json.loads(out)["hookSpecificOutput"]
+    assert d["permissionDecision"] == "deny" and reason in d["permissionDecisionReason"]
+    assert reached and rig.log == ["dialog", "key"]
+    assert rig.store.load_counter() == 6
+
+
+@pytest.mark.parametrize("exc,reason", [(HookTimeout, "timed out"), (HookTerminated, "terminated by signal")])
+def test_interrupt_during_signature_check_is_reported_as_itself(rig, monkeypatch, exc, reason):
+    def interrupted(self, message, signature):
+        raise exc()
+
+    monkeypatch.setattr(ES256, "verify", interrupted)
+    _, out = run_hook(rig, EVENT)
+    d = json.loads(out)["hookSpecificOutput"]
+    assert d["permissionDecision"] == "deny" and reason in d["permissionDecisionReason"]
+    assert rig.store.load_counter() == 5  # not verified, so not advanced
+
+
+@pytest.mark.parametrize("exc,reason", [(HookTimeout, "timed out"), (HookTerminated, "terminated by signal")])
+def test_interrupt_during_credential_load_is_reported_as_itself(rig, monkeypatch, exc, reason):
+    def interrupted(data):
+        raise exc()
+
+    monkeypatch.setattr(fido.CoseKey, "parse", interrupted)
+    _, out = run_hook(rig, EVENT)
+    d = json.loads(out)["hookSpecificOutput"]
+    assert d["permissionDecision"] == "deny" and reason in d["permissionDecisionReason"]
+    assert rig.log == []  # no dialog, no key
 
 
 # ---- one approval in flight ----

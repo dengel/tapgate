@@ -194,7 +194,7 @@ class Store:
                 raise FidoError("stored credential is for a different rpId")
             cid = bytes.fromhex(data["credential_id"])
             key = CoseKey.parse(cbor.decode(bytes.fromhex(data["public_key"])))
-        except FidoError:
+        except (FidoError, HookTimeout, HookTerminated):
             raise
         except Exception as exc:  # noqa: BLE001
             raise FidoError(f"stored credential is malformed ({type(exc).__name__})") from exc
@@ -404,6 +404,8 @@ def approve(auth: Authenticator, binding: Binding, store: Store) -> Approval:
                 raise FidoError("assertion is for a different credential")
         try:
             cred.public_key.verify(signed, signature)
+        except (HookTimeout, HookTerminated):
+            raise
         except Exception as exc:  # noqa: BLE001
             raise FidoError(f"bad signature ({type(exc).__name__})") from exc
         counter = _valid_counter(counter)
