@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tapgate + Broker · The path of a push</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#152e33;--dim:#496168;--line:#c9d6d5;--green:#006455;--blue:#2857a1;--red:#a63323;--paper:#f6f8f5}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:1170px;margin:auto;padding:36px 32px}
+header,nav,.result,.zone,.brand{display:flex;align-items:center;gap:12px}
+header,nav{justify-content:space-between;flex-wrap:wrap}
+.brand{font-weight:750;font-size:18px;letter-spacing:-.5px}
+.mark{display:flex;gap:4px;align-items:center}
+.mark i{height:22px;width:7px;border-radius:5px;background:var(--blue);transform:skew(-18deg)}
+.mark i:last-child{background:var(--green);height:30px}
+small,.zone,b.label{font:700 11px/1.4 ui-monospace,monospace;letter-spacing:1.2px;text-transform:uppercase}
+small{color:#795013;background:#fff1d4;padding:6px 10px;border-radius:5px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(31px,4.3vw,52px);letter-spacing:-.045em;line-height:1.1;margin:30px 0 10px}
+p{color:var(--dim)}
+.lede{max-width:760px;font-size:18px}
+nav{margin:30px 0 18px}
+.controls{display:flex;flex-wrap:wrap;gap:6px}
+button{font:inherit;font-weight:600;font-size:14px;color:var(--dim);border:1px solid var(--line);padding:9px 14px;border-radius:20px;background:white;cursor:pointer}
+button:hover{border-color:var(--ink)}
+button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+button:focus-visible{outline:3px solid #d39220;outline-offset:3px}
+.map{display:grid;grid-template-columns:1fr 80px 1.12fr 80px .94fr;align-items:stretch}
+.lane{border:1px solid var(--line);border-radius:15px;padding:18px;background:#fff;min-width:0;display:flex;flex-direction:column;gap:14px}
+.zone{color:var(--dim);border-bottom:1px solid var(--line);padding-bottom:13px}
+.zone span{margin-left:auto;letter-spacing:0;font-size:15px}
+h2{font-size:21px;letter-spacing:-.6px}
+h3{font-size:16px;line-height:1.32}
+.lane p,.result p,footer p{font-size:14px;margin-top:5px}
+.node{border-radius:10px;padding:13px;background:#edf2f2}
+.hook{color:var(--blue);background:#edf3ff}
+.broker{background:#eff9f5;border-color:#91bfb0}
+.broker .zone,.broker h2{color:var(--green)}
+.broker .node{background:white;border:1px solid #c2dfd6}
+.down{align-self:center;font-size:19px;line-height:10px;color:var(--dim)}
+code{font:500 13px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}
+.commit{display:block;margin:9px 0 0;font-size:14px;color:var(--green)}
+.edge{align-self:center;text-align:center;font-size:12px;font-weight:600;color:var(--green)}
+.arrow{display:block;position:relative;height:2px;background:currentColor;margin:10px 5px}
+.arrow:after{content:"";position:absolute;right:0;top:-4px;width:8px;height:8px;border-right:2px solid;border-top:2px solid;transform:rotate(45deg)}
+.note{margin-top:auto;padding-top:12px;border-top:1px dashed var(--line);font-size:13px;color:var(--dim)}
+.branch{margin:12px 0 0;padding:0;list-style:none}
+.branch li{display:flex;align-items:center;gap:10px;position:relative;font-size:13px}
+.branch li:before{content:"";width:10px;height:10px;border:2px solid currentColor;background:white;border-radius:50%}
+.branch li+li{margin-top:26px;color:var(--green);font-weight:700}
+.branch li+li:after{content:"";background:currentColor;width:2px;height:34px;position:absolute;left:6px;bottom:calc(50% + 7px)}
+.branch.single li+li:after{display:none}.branch.single li+li{margin-top:0}
+#tip{font-size:12px;background:#d9eee7;padding:2px 6px;border-radius:5px}
+.result{border-radius:12px;background:var(--ink);color:white;padding:19px 22px;margin-top:18px;gap:20px}
+.result p{color:#deebea;margin:0}
+.result strong{min-width:120px;color:#a4f2db;font:700 15px ui-monospace,monospace}
+.result .label{white-space:nowrap;color:#c6d7d7}
+footer{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin:25px 0 0}
+footer section{border-top:1px solid var(--line);padding-top:15px}
+.stop,.broker .stop{color:var(--red);background:#fff1ec;border-color:#d8aaa1}
+.edge.stop{background:transparent}
+.stop .arrow{background:repeating-linear-gradient(90deg,currentColor 0 4px,transparent 4px 8px)}
+.stop .arrow:after{transform:none;border-top:none;height:14px;top:-6px}
+.muted{color:var(--dim);background:#e9eeec}
+.direct #remote{order:1}.direct #outbound{order:2;visibility:hidden}.direct #broker{order:3}
+.warn strong{color:#ffbba8}
+.warn #tip{background:#fbe3d9;color:#88301f}
+.warn #last{color:#88301f}
+@media(max-width:960px){
+.direct #outbound{min-height:16px;height:16px;overflow:hidden}
+main{padding:22px 18px;max-width:660px}
+.map,footer{grid-template-columns:1fr}
+.edge{justify-self:center;display:flex;align-items:center;gap:14px;min-height:58px}
+.arrow{width:40px;transform:rotate(90deg);margin:0 -9px}
+.result{align-items:start;flex-wrap:wrap;gap:8px 14px}
+.result p{width:100%}
+footer{gap:18px}
+}
+@media print{main{padding:0;max-width:none}.map{grid-template-columns:1fr 50px 1.1fr 50px 1fr}.edge{display:block}.arrow{transform:none;margin:10px 4px;width:auto}.lane{padding:10px;gap:8px}button[aria-pressed=false]{display:none}*{print-color-adjust:exact}footer{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i></span>Tapgate + Broker</div><small>Proposed integration</small></header>
+<h1>Who can push to main?</h1>
+<p class="lede">The agent prepares a commit. Tapgate checks Claude Code Bash commands. Only the broker holds the credential that can update the protected branch.</p>
+<nav aria-label="Push scenarios"><b class="label">Follow a request</b>
+<div class="controls">
+<button aria-pressed="true" data-case="ok">Approved</button>
+<button aria-pressed="false" data-case="deny">Human declines</button>
+<button aria-pressed="false" data-case="stale">Branch moved</button>
+<button aria-pressed="false" data-case="lost">Reply lost</button>
+<button aria-pressed="false" data-case="direct">Direct git push</button>
+</div></nav>
+<div class="map">
+<section class="lane">
+<div class="zone">Agent account <span>01</span></div>
+<div><h2>Coding agent</h2><p>Creates commit <code>c42a891</code> in its local checkout.</p></div>
+<div class="node hook"><h3>Tapgate v1 · Bash hook</h3><p id="hook">Reviews gated commands before they run. The agent can also use the broker client independently.</p></div>
+<span class="down" aria-hidden="true">↓</span>
+<div class="node" id="request"><h3 id="requestTitle">Broker client</h3><p id="requestText">Requests one update to <code>demo / main</code> at <code>c42a891</code>.</p></div>
+<div class="note">The agent has no remote write credential.</div>
+</section>
+<div class="edge" id="inbound"><span id="send">Request</span><i class="arrow"></i></div>
+<section class="lane broker" id="broker">
+<div class="zone">Dedicated OS account <span>02</span></div>
+<div><h2>Tapgate Broker</h2><p id="policy">Checks the destination and verifies a fast-forward from the current tip.</p></div>
+<div class="node" id="review"><h3 id="reviewTitle">Human review + key tap</h3>
+<code class="commit">demo-origin / main<br>8b710df → c42a891</code>
+<p id="consent">The human reviews the change and taps the key to sign this exact update.</p></div>
+<div class="node" id="write"><h3 id="writeTitle">Use approval once</h3><p id="writeText">The broker uses its credential. Update only if main still points to <code>8b710df</code>.</p></div>
+<div class="note">The credential stays inside this account.</div>
+</section>
+<div class="edge" id="outbound"><span id="push">Push</span><i class="arrow"></i></div>
+<section class="lane" id="remote">
+<div class="zone">Git remote <span>03</span></div>
+<div><h2 id="remoteTitle">Branch updated</h2><p id="remoteText">The expected tip matches. The remote advances main.</p></div>
+<div class="node"><h3>refs/heads/main</h3><ul class="branch"><li><code>8b710df</code></li><li id="last"><code id="oid">c42a891</code><span id="tip">new tip</span></li></ul></div>
+<div class="note" id="remoteNote">The remote confirms the update to the broker.</div>
+</section>
+</div>
+<div class="result" role="status" aria-live="polite" aria-atomic="true"><b class="label">← Agent receives</b><strong id="status">executed</strong><p id="summary">The broker reports success. The agent gets a result without receiving a token.</p></div>
+<footer>
+<section><h3>Does this require two taps?</h3><p>The proposed client path needs one broker approval. A separate Bash call that triggers v1 can prompt again. Its tap signs the shell request and cannot be reused for the broker’s branch update.</p></section>
+<section><h3>What works today?</h3><p>V1 is an advisory Claude Code hook. The separate broker prototype verifies a FIDO2 approval before updating a disposable local Git repository. Its demos and tests use a software key; a separate smoke command uses a real security key. The client connection and the isolated account are still planned.</p></section>
+</footer>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const fields = ['hook','requestTitle','requestText','send','policy','reviewTitle','consent','writeTitle','writeText','push','remoteTitle','remoteText','oid','tip','remoteNote','status','summary'];
+const initial = Object.fromEntries(fields.map(id => [id,el(id).innerHTML]));
+const cases = {
+ ok:{},
+ deny:{reviewTitle:'Human declines',consent:'Review ends before the key is asked to sign.',writeTitle:'Stopped before submission',writeText:'The broker has no approval to consume.',push:'No push',remoteTitle:'No request',remoteText:'The broker never contacts the remote to write.',oid:'8b710df',tip:'unchanged',remoteNote:'No update was submitted.',status:'denied',summary:'The broker stops here. A new request would require fresh consent.'},
+ stale:{writeTitle:'Another push lands',writeText:'After review, a separate approved update advances main to d319f20. The broker still requires 8b710df.',push:'Rejected',remoteTitle:'Tip changed',remoteText:'The remote rejects the update because main has moved.',oid:'d319f20',tip:'other tip',remoteNote:'The other writer’s change is preserved.',status:'stale',summary:'Refresh the branch and review a new request. The previous approval is spent.'},
+ lost:{push:'Sent',remoteTitle:'Outcome unknown',remoteText:'The broker sent the update but lost the response. Either commit could be current.',oid:'?',tip:'unverified',remoteNote:'The broker must read the remote tip again.',status:'unknown',summary:'Further requests pause until the broker checks the remote. It never retries the write automatically.'},
+ direct:{hook:'A visible git push triggers v1. Even if the human approves the command, the agent still lacks write access.',requestTitle:'Direct git push',requestText:'The shell tries the remote directly, outside the broker client.',send:'Direct push',policy:'No structured request reaches the broker. The agent attempts its own connection to the remote.',reviewTitle:'No broker review',consent:'A shell approval cannot authorize this branch update.',writeTitle:'Credential stays private',writeText:'The broker performs no operation and shares no credential.',push:'No broker push',remoteTitle:'Access denied',remoteText:'The remote rejects the agent’s direct connection because it lacks write permission.',oid:'8b710df',tip:'unchanged',remoteNote:'This depends on removing every other write path available to the agent.',status:'Git error',summary:'The agent sees a Git permission error directly. This protection requires exclusive broker write access and is unavailable in v1 alone.'}
+};
+const buttons = document.querySelectorAll('button[data-case]');
+function select(key){
+ const values={...initial,...cases[key]};
+ for(const id of fields) el(id).innerHTML=values[id];
+ for(const b of buttons) b.setAttribute('aria-pressed',String(b.dataset.case===key));
+ const direct=key==='direct', denied=key==='deny';
+ for(const id of ['request']) el(id).classList.toggle('stop',direct);
+ el('review').classList.toggle('stop',denied);
+ el('write').classList.toggle('stop',key==='stale');
+ el('outbound').classList.toggle('stop',direct||denied||key==='stale');
+ el('broker').classList.toggle('muted',direct);
+ document.querySelector('main').classList.toggle('direct',direct);
+ document.querySelector('main').classList.toggle('warn',key!=='ok');
+ el('last').previousElementSibling.style.display=direct||denied?'none':'';
+ el('last').parentElement.classList.toggle('single',direct||denied);
+}
+for(const button of buttons) button.addEventListener('click',()=>select(button.dataset.case));
+</script>
+</body>
+</html>
