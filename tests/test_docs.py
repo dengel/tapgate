@@ -30,3 +30,14 @@ def test_known_gaps_are_present():
 
 def test_install_from_a_clean_reviewed_commit_is_documented():
     assert "clean, reviewed commit" in README and "INSTALLED_FROM" in README and "TAPGATE_ALLOW_DIRTY=1" in README
+
+
+def test_hook_deadline_is_inside_the_example_timeout_and_failure_blocks():
+    import json
+
+    from tapgate.hook import SELF_TIMEOUT_SECONDS
+
+    example = (Path(__file__).resolve().parent.parent / "docs" / "settings.example.json").read_text()
+    handler = json.loads(example)["hooks"]["PreToolUse"][0]["hooks"][0]
+    assert handler["timeout"] - SELF_TIMEOUT_SECONDS >= 10  # room for interpreter startup
+    assert handler["onFailure"] == "block"

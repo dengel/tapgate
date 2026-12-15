@@ -25,8 +25,8 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable
 
-# Claude Code's configured timeout is 60s; we give up a bit earlier so that
-# we deny ourselves instead of relying on the harness timeout behavior.
+# The settings example gives the hook 70s; we give up earlier so that we deny
+# ourselves instead of relying on the harness timeout behavior.
 SELF_TIMEOUT_SECONDS = 55
 MAX_INPUT_BYTES = 1024 * 1024
 
