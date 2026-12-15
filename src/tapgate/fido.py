@@ -234,8 +234,12 @@ class Store:
         included too, so the action itself is verifiable (sha256(canonical) ==
         challenge). If something was redacted, canonical is omitted: the entry
         proves the key signed that challenge at that counter, not which action it was.
+
+        An ordinary failure to write is ignored. HookTimeout and HookTerminated are
+        not: they propagate, so the hook denies even though the tap was verified.
+        The counter was already saved and stays advanced.
         """
-        with contextlib.suppress(Exception):
+        try:
             self._ensure_dir()
             fields = binding.fields
             shown = _redact_value(fields)
@@ -255,6 +259,10 @@ class Store:
             fd = os.open(self.log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a") as f:
                 f.write(line + "\n")
+        except (HookTimeout, HookTerminated):
+            raise
+        except Exception:  # noqa: BLE001 - the log never decides anything
+            pass
 
 
 # ---------------------------------------------------------------- device

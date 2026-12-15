@@ -15,7 +15,7 @@ An attacker who holds your key is outside the v1 threat model.
 
 **Failure behavior** — The hook denies invalid signatures and missing keys. Keep `onFailure: "block"` in the [example settings](docs/settings.example.json) so Claude Code blocks a failed or timed-out hook. The example allows 70 seconds for the hook, which sets its own 55-second deadline.
 
-**Status** — Early development. See the [v1 stabilization checklist](TODO.md) for release criteria and a known issue with cancellation during audit logging.
+**Status** — Early development. See the [v1 stabilization checklist](TODO.md) for release criteria.
 
 ## Audit log
 

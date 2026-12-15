@@ -5,7 +5,7 @@ import pytest
 from fido2.webauthn import AuthenticatorData
 
 from softkey import SoftKey
-from tapgate import hook, policy
+from tapgate import fido, hook, policy
 from tapgate.binding import bind
 from tapgate.fido import FidoError, Store, enroll
 from tapgate.gate import make_gate
@@ -183,7 +183,7 @@ def test_disguised_push_still_needs_dialog_and_tap(rig):
 
 
 def test_conftest_blocks_real_dialog_and_key():
-    from tapgate import fido, prompt
+    from tapgate import prompt
 
     with pytest.raises(AssertionError, match="osascript"):
         prompt.confirm_osascript("t", "b", 1)
@@ -195,6 +195,28 @@ def test_default_gate_uses_tapgate_home_and_denies_when_unenrolled():
     # real wiring, no fakes: TAPGATE_HOME is an empty tmp dir, so it denies before any dialog
     d = hook.policy_evaluate({**EVENT})
     assert d.outcome == "deny" and "enroll" in d.reason
+
+
+# ---- the audit write, after a verified tap ----
+
+@pytest.mark.parametrize("exc,reason", [(HookTimeout, "timed out"), (HookTerminated, "terminated by signal")])
+def test_interrupt_during_audit_denies_and_keeps_the_advanced_counter(rig, monkeypatch, exc, reason):
+    def interrupted(value):  # called only by Store.audit, inside its try block
+        raise exc()
+
+    monkeypatch.setattr(fido, "_redact_value", interrupted)
+    code, out = run_hook(rig, EVENT)
+    d = json.loads(out)["hookSpecificOutput"]
+    assert code == 0 and d["permissionDecision"] == "deny" and reason in d["permissionDecisionReason"]
+    assert rig.log == ["dialog", "key"]  # the tap happened and was verified first
+    assert rig.store.load_counter() == 6  # not rolled back: the signCount stays spent
+
+
+def test_ordinary_audit_write_failure_is_best_effort(rig):
+    rig.store.log_path.mkdir()  # opening the log for append now fails with a real OSError
+    _, out = run_hook(rig, EVENT)
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert rig.store.load_counter() == 6
 
 
 # ---- one approval in flight ----
