@@ -1,5 +1,6 @@
 import pytest
 
+from routine_commands import CASES
 from tapgate import policy
 from tapgate.hook import Decision, allow, passthrough
 from tapgate.policy import evaluate, is_gated
@@ -371,3 +372,12 @@ ROUND2_OK = [
 @pytest.mark.parametrize("cmd", ROUND2_OK)
 def test_round2_legit_commands_pass(cmd):
     assert not is_gated(cmd), cmd
+
+
+# ---- routine commands: which ones prompt ----
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c.note for c in CASES])
+def test_routine_command_prompting_is_as_recorded(case):
+    assert is_gated(case.command) == case.prompts, case.command
+    assert case.prompts or not case.intentional, "a wanted prompt is missing"
